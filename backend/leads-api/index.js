@@ -1159,6 +1159,29 @@ exports.handler = async function handler(event) {
     }
   }
 
+  if (method === "DELETE" && leadIdMatch) {
+    try {
+      const auth = await authenticateAdmin(headers);
+      if (auth.unavailable) return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
+      if (!auth.session) return jsonResponse(401, { ok: false, error: "Требуется вход." }, origin);
+
+      const existing = await readLeadById(leadIdMatch[1]);
+      if (!existing) {
+        return jsonResponse(404, { ok: false, error: "Заявка не найдена." }, origin);
+      }
+
+      await deleteLeadById(leadIdMatch[1]);
+      const remaining = await readLeadById(leadIdMatch[1]);
+      if (remaining) {
+        throw new Error("Lead still exists in YDB after delete.");
+      }
+      return jsonResponse(200, { ok: true, deleted: true }, origin);
+    } catch (error) {
+      console.error("Admin lead deletion failed:", error && error.message || "unknown error");
+      return jsonResponse(500, { ok: false, error: "Не удалось удалить заявку." }, origin);
+    }
+  }
+
   if (path.includes("storage-self-test")) {
     return jsonResponse(404, {
       ok: false,
