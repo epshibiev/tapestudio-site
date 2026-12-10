@@ -1,0 +1,158 @@
+name: TapeStudio — provision YDB and Object Storage
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/provision-resources.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
+  YC_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+  YC_DATABASE_NAME: tapestudio-leads
+  YC_BUCKET_NAME: tapestudio-assets-1491085172
+  STORAGE_LIMIT_BYTES: "1073741824"
+
+jobs:
+  provision:
+    name: Create TapeStudio database and private assets bucket
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Create resources idempotently using temporary IAM token
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+          const fail = (message) => { console.error(message); process.exit(1); };
+
+          async function getIamToken() {
+            const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+            if (!requestUrl || !requestToken) fail("GitHub OIDC environment is missing.");
+            const oidcUrl = new URL(requestUrl);
+            oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
+            const oidcResponse = await fetch(oidcUrl, {
+              headers: { Authorization: `Bearer ${requestToken}` }
+            });
+            if (!oidcResponse.ok) fail(`GitHub OIDC request failed: HTTP ${oidcResponse.status}`);
+            const subjectToken = (await oidcResponse.json()).value;
+            if (!subjectToken) fail("GitHub did not return an OIDC token.");
+            console.log(`::add-mask::${subjectToken}`);
+            const tokenBody = new URLSearchParams({
+              grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+              requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              audience: process.env.YC_SERVICE_ACCOUNT_ID,
+              subject_token: subjectToken,
+              subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+            });
+            const response = await fetch("https://auth.yandex.cloud/oauth/token", {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: tokenBody
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.access_token) {
+              fail(`Yandex Cloud token exchange failed: HTTP ${response.status}; ${data.error_description || data.error || "unknown error"}`);
+            }
+            console.log(`::add-mask::${data.access_token}`);
+            return data.access_token;
+          }
+
+          const token = await getIamToken();
+          const authHeaders = { Authorization: `Bearer ${token}` };
+
+          async function request(url, options = {}) {
+            const response = await fetch(url, {
+              ...options,
+              headers: { ...authHeaders, ...(options.headers || {}) }
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              const detail = body.message || body.error?.message || body.error || response.statusText || "request failed";
+              fail(`Yandex Cloud API ${response.status}: ${detail}`);
+            }
+            return body;
+          }
+
+          async function waitForOperation(operation, label) {
+            if (!operation?.id) fail(`${label}: API did not return an operation ID.`);
+            for (let attempt = 0; attempt < 60; attempt++) {
+              if (operation.done) {
+                if (operation.error) fail(`${label} failed: ${operation.error.message || JSON.stringify(operation.error)}`);
+                return operation.response || {};
+              }
+              await sleep(3000);
+              operation = await request(`https://operation.api.cloud.yandex.net/operations/${encodeURIComponent(operation.id)}`);
+            }
+            fail(`${label}: timed out waiting for the operation. Check the Yandex Cloud console before retrying.`);
+          }
+
+          const folderId = process.env.YC_FOLDER_ID;
+          const databaseName = process.env.YC_DATABASE_NAME;
+          const bucketName = process.env.YC_BUCKET_NAME;
+          const storageLimit = process.env.STORAGE_LIMIT_BYTES;
+
+          // YDB Serverless database — idempotent by database name in the target folder.
+          const dbList = await request(`https://ydb.api.cloud.yandex.net/ydb/v1/databases?folderId=${encodeURIComponent(folderId)}&pageSize=100`);
+          const existingDb = (dbList.databases || []).find(item => item.name === databaseName);
+          let database;
+          if (existingDb) {
+            database = existingDb;
+            console.log(`YDB database already exists; no change made. ID: ${database.id || "not returned by list"}; name: ${databaseName}.`);
+          } else {
+            const operation = await request("https://ydb.api.cloud.yandex.net/ydb/v1/databases", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                folderId,
+                name: databaseName,
+                description: "TapeStudio lead management database (serverless)",
+                locationId: "ru-central1",
+                serverlessDatabase: {
+                  storageSizeLimit: storageLimit,
+                  provisionedRcuLimit: "0"
+                },
+                deletionProtection: true,
+                labels: { project: "tapestudio-site", environment: "production" }
+              })
+            });
+            database = await waitForOperation(operation, "YDB database creation");
+            console.log(`YDB database created. ID: ${database.id || operation.metadata?.databaseId || "see Yandex Cloud console"}; name: ${databaseName}; status: ${database.status || "creation completed"}.`);
+          }
+
+          // Object Storage bucket — private by default, capped at 1 GiB.
+          const bucketList = await request(`https://storage.api.cloud.yandex.net/storage/v1/buckets?folderId=${encodeURIComponent(folderId)}&pageSize=100`);
+          const existingBucket = (bucketList.buckets || []).find(item => item.name === bucketName);
+          let bucket;
+          if (existingBucket) {
+            bucket = existingBucket;
+            console.log(`Object Storage bucket already exists; no change made. Name: ${bucketName}; resource ID: ${bucket.resourceId || "not returned by list"}.`);
+          } else {
+            const operation = await request("https://storage.api.cloud.yandex.net/storage/v1/buckets", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: bucketName,
+                folderId,
+                defaultStorageClass: "STANDARD",
+                maxSize: storageLimit,
+                anonymousAccessFlags: { read: false, list: false, configRead: false },
+                tags: [
+                  { key: "project", value: "tapestudio-site" },
+                  { key: "environment", value: "production" }
+                ]
+              })
+            });
+            bucket = await waitForOperation(operation, "Object Storage bucket creation");
+            console.log(`Object Storage bucket created. Name: ${bucket.name || bucketName}; resource ID: ${bucket.resourceId || "see Yandex Cloud console"}; max size: 1 GiB; public access: disabled.`);
+          }
+
+          console.log("Provisioning completed. No static access keys were created. Bucket remains private.");
+          NODE
