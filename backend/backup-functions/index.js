@@ -5,6 +5,9 @@ const zlib = require("node:zlib");
 const {
   Driver,
   MetadataAuthService,
+  Column,
+  TableDescription,
+  Types,
   TypedValues
 } = require("ydb-sdk");
 
@@ -18,6 +21,15 @@ const VERIFY_PREFIX = "backups/verification/";
 const BACKUP_FORMAT = "tapestudio-leads-backup";
 const BACKUP_VERSION = 2;
 const RESTORE_TABLE = "leads_restore_verification";
+
+class BackupTableDescription extends TableDescription {
+  withTextColumns(names) {
+    for (const name of names) {
+      this.columns.push(new Column(name, Types.UTF8));
+    }
+    return this;
+  }
+}
 
 function required(name) {
   const value = String(process.env[name] || "").trim();
@@ -330,26 +342,23 @@ function readSnapshot(plaintext) {
 }
 
 async function createRestoreTable(driver) {
-  await queryRows(driver, "DROP TABLE IF EXISTS " + RESTORE_TABLE + ";");
-  await queryRows(driver, [
-    "CREATE TABLE " + RESTORE_TABLE + " (",
-    "id Utf8 NOT NULL,",
-    "name Utf8 NOT NULL,",
-    "business_name Utf8 NOT NULL,",
-    "business_type Utf8 NOT NULL,",
-    "service Utf8 NOT NULL,",
-    "channel Utf8 NOT NULL,",
-    "contact Utf8 NOT NULL,",
-    "message Utf8 NOT NULL,",
-    "status Utf8 NOT NULL,",
-    "admin_notes Utf8 NOT NULL,",
-    "consent_version Utf8 NOT NULL,",
-    "consent_at Utf8 NOT NULL,",
-    "created_at Utf8 NOT NULL,",
-    "updated_at Utf8 NOT NULL,",
-    "PRIMARY KEY (id)",
-    ");"
-  ].join("\n"));
+  await driver.tableClient.withSession(async session => {
+    try {
+      await session.dropTable(RESTORE_TABLE);
+    } catch (error) {
+      const message = String(error && error.message || error);
+      if (!/not found|does not exist|path not exist|scheme[_ ]error/i.test(message)) {
+        throw error;
+      }
+    }
+
+    await session.createTable(
+      RESTORE_TABLE,
+      new BackupTableDescription()
+        .withTextColumns(LEAD_COLUMNS)
+        .withPrimaryKey("id")
+    );
+  });
 }
 
 async function upsertRows(driver, rows) {
@@ -380,7 +389,7 @@ async function upsertRows(driver, rows) {
     for (const column of LEAD_COLUMNS) {
       parameters["$" + column] = TypedValues.utf8(row[column]);
     }
-    await queryRows(driver, query, parameters);
+    await driver.tableClient.withSession(session => session.executeQuery(query, parameters));
   }
 }
 
@@ -445,7 +454,7 @@ exports.restoreHandler = async function restoreHandler(event, context) {
       throw new Error("Synthetic post-restore read/write verification failed.");
     }
 
-    await queryRows(driver, "DROP TABLE " + RESTORE_TABLE + ";");
+    await driver.tableClient.withSession(session => session.dropTable(RESTORE_TABLE));
     tableCreated = false;
 
     console.log(
@@ -469,7 +478,9 @@ exports.restoreHandler = async function restoreHandler(event, context) {
     };
   } finally {
     if (tableCreated) {
-      try { await queryRows(driver, "DROP TABLE IF EXISTS " + RESTORE_TABLE + ";"); } catch (_) {}
+      try {
+        await driver.tableClient.withSession(session => session.dropTable(RESTORE_TABLE));
+      } catch (_) {}
     }
     await driver.destroy();
   }
