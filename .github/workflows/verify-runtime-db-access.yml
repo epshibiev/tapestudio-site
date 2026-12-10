@@ -81,6 +81,44 @@ jobs:
 
           const { spawnSync } = await import("node:child_process");
           const cli = `${process.env.HOME}/yandex-cloud/bin/yc`;
+          const databaseDetails = spawnSync(cli, [
+            "--format", "json",
+            "--no-pager",
+            "ydb", "database", "get",
+            "--id", process.env.YC_DATABASE_ID
+          ], {
+            encoding: "utf8",
+            maxBuffer: 2 * 1024 * 1024,
+            env: { ...process.env, YC_IAM_TOKEN: iamToken }
+          });
+
+          if (databaseDetails.status !== 0) {
+            const detail = (databaseDetails.stderr || databaseDetails.stdout || "YC CLI command failed").trim();
+            fail(`Could not read YDB database configuration: ${detail.slice(0, 1200)}`);
+          }
+
+          let databaseInfo;
+          try {
+            databaseInfo = JSON.parse(databaseDetails.stdout);
+          } catch {
+            fail("YDB database details were not valid JSON.");
+          }
+
+          const backupSettings =
+            databaseInfo.backupConfig?.backupSettings
+            || databaseInfo.backup_config?.backup_settings
+            || databaseInfo.backupSettings
+            || [];
+          console.log(`YDB database status: ${databaseInfo.status || "unknown"}; configured backup schedules: ${backupSettings.length}.`);
+          for (const backup of backupSettings) {
+            const schedule = backup.backupSchedule || backup.backup_schedule || {};
+            const ttl = backup.backupTimeToLive || backup.backup_time_to_live || "unspecified";
+            console.log(`Backup ${backup.name || "unnamed"}: type=${backup.type || "unspecified"}, TTL=${ttl}, schedule=${Object.keys(schedule).join(",") || "none"}.`);
+          }
+          if (backupSettings.length === 0) {
+            console.log("No explicit backup schedule is configured in the database resource. YDB Serverless automatic full backups remain available for the latest two days; longer retention would require a separately reviewed backup plan.");
+          }
+
           const result = spawnSync(cli, [
             "--format", "json",
             "--no-pager",
