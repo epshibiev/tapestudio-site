@@ -20,32 +20,13 @@ jobs:
   preflight:
     name: Verify Yandex Cloud permissions in TapeStudio folder
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - name: Install Yandex Cloud CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash
-          YC_BIN="$HOME/yandex-cloud/bin/yc"
-          if [[ ! -x "$YC_BIN" ]]; then
-            YC_BIN="$(find "$HOME" -type f -name yc -perm -111 -print -quit)"
-          fi
-          if [[ -z "$YC_BIN" || ! -x "$YC_BIN" ]]; then
-            echo "Yandex Cloud CLI binary was not found after installation."
-            exit 1
-          fi
-          echo "$(dirname "$YC_BIN")" >> "$GITHUB_PATH"
-          export PATH="$(dirname "$YC_BIN"):$PATH"
-          yc version
-
-      - name: Exchange GitHub OIDC token for temporary Yandex Cloud IAM token
+      - name: Exchange GitHub OIDC token and perform read-only API checks
         shell: bash
         run: |
           set -euo pipefail
           node --input-type=module <<'NODE'
-          import { appendFile } from "node:fs/promises";
-
           const fail = (message) => { console.error(message); process.exit(1); };
           const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
           const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
@@ -61,45 +42,43 @@ jobs:
           if (!subjectToken) fail("GitHub did not return an OIDC token.");
           console.log(`::add-mask::${subjectToken}`);
 
-          const body = new URLSearchParams({
+          const tokenBody = new URLSearchParams({
             grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
             requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
             audience: process.env.YC_SERVICE_ACCOUNT_ID,
             subject_token: subjectToken,
             subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
           });
-          const response = await fetch("https://auth.yandex.cloud/oauth/token", {
+          const tokenResponse = await fetch("https://auth.yandex.cloud/oauth/token", {
             method: "POST",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body
+            body: tokenBody
           });
-          const result = await response.json().catch(() => ({}));
-          if (!response.ok || !result.access_token) {
-            fail(`Yandex Cloud token exchange failed: HTTP ${response.status}; ${result.error_description || result.error || "unknown error"}`);
+          const tokenData = await tokenResponse.json().catch(() => ({}));
+          if (!tokenResponse.ok || !tokenData.access_token) {
+            fail(`Yandex Cloud token exchange failed: HTTP ${tokenResponse.status}; ${tokenData.error_description || tokenData.error || "unknown error"}`);
           }
-          console.log(`::add-mask::${result.access_token}`);
-          await appendFile(process.env.GITHUB_ENV, `YC_IAM_TOKEN=${result.access_token}\n`, { mode: 0o600 });
-          console.log("Temporary IAM token acquired. Token value was masked and not printed.");
+          const iamToken = tokenData.access_token;
+          console.log(`::add-mask::${iamToken}`);
+
+          const folderId = process.env.YC_FOLDER_ID;
+          const checks = [
+            { label: "YDB", url: `https://ydb.api.cloud.yandex.net/ydb/v1/databases?folderId=${encodeURIComponent(folderId)}&pageSize=5`, field: "databases" },
+            { label: "Object Storage", url: `https://storage.api.cloud.yandex.net/storage/v1/buckets?folderId=${encodeURIComponent(folderId)}&pageSize=5`, field: "buckets" },
+            { label: "Cloud Functions", url: `https://serverless-functions.api.cloud.yandex.net/functions/v1/functions?folderId=${encodeURIComponent(folderId)}&pageSize=5`, field: "functions" },
+            { label: "API Gateway", url: `https://serverless-apigateway.api.cloud.yandex.net/apigateways/v1/apigateways?folderId=${encodeURIComponent(folderId)}&pageSize=5`, field: "apiGateways" }
+          ];
+
+          for (const check of checks) {
+            const response = await fetch(check.url, { headers: { Authorization: `Bearer ${iamToken}` } });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              const message = payload.message || payload.error || response.statusText || "request denied";
+              fail(`${check.label} API check failed: HTTP ${response.status}; ${message}`);
+            }
+            const count = Array.isArray(payload[check.field]) ? payload[check.field].length : 0;
+            console.log(`PASS: ${check.label} list permission confirmed; visible resources in first page: ${count}.`);
+          }
+
+          console.log("Preflight passed. This workflow performed read-only checks and created or modified no cloud resources.");
           NODE
-
-      - name: Check deployer permissions without creating resources
-        shell: bash
-        run: |
-          set -euo pipefail
-          yc config profile create ci >/dev/null
-          yc config set token "$YC_IAM_TOKEN" --profile ci --no-user-output
-          yc config set folder-id "$YC_FOLDER_ID" --profile ci --no-user-output
-
-          yc ydb database list --limit 5 --format json --profile ci --folder-id "$YC_FOLDER_ID" > /tmp/yc-ydb.json
-          echo "PASS: YDB database list is accessible."
-
-          yc storage bucket list --limit 5 --format json --profile ci --folder-id "$YC_FOLDER_ID" > /tmp/yc-storage.json
-          echo "PASS: Object Storage bucket list is accessible."
-
-          yc serverless function list --limit 5 --format json --profile ci --folder-id "$YC_FOLDER_ID" > /tmp/yc-functions.json
-          echo "PASS: Cloud Functions list is accessible."
-
-          yc serverless api-gateway list --limit 5 --format json --profile ci --folder-id "$YC_FOLDER_ID" > /tmp/yc-gateways.json
-          echo "PASS: API Gateway list is accessible."
-
-          echo "Preflight completed. No cloud resources were created or modified."
