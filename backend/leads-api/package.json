@@ -8,6 +8,7 @@
     "node": ">=22"
   },
   "dependencies": {
-    "ydb-sdk": "5.11.1"
+    "ydb-sdk": "5.11.1",
+    "@yandex-cloud/nodejs-sdk": "2.9.3"
   }
 }
