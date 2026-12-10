@@ -7,13 +7,20 @@ const {
   Column,
   TableDescription,
   Types,
-  TypedValues
+  TypedValues,
+  RowType
 } = require("ydb-sdk");
 
 const TABLE_NAME = "leads";
+const SESSIONS_TABLE = "admin_sessions";
 const CONSENT_VERSION = "privacy-draft-0.1";
 const MAX_BODY_BYTES = 8 * 1024;
 const ALLOWED_CHANNELS = new Set(["WhatsApp", "Telegram", "Телефон", "Email"]);
+const ALLOWED_STATUSES = new Set(["new", "in_progress", "waiting", "done", "archived"]);
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+const loginAttempts = new Map();
 
 let driverPromise;
 let schemaPromise;
@@ -33,8 +40,8 @@ function jsonResponse(statusCode, body, origin) {
 
   if (origin && allowedOrigins.includes(origin)) {
     headers["Access-Control-Allow-Origin"] = origin;
-    headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
-    headers["Access-Control-Allow-Headers"] = "Content-Type";
+    headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, OPTIONS";
+    headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization";
     headers["Access-Control-Max-Age"] = "600";
   }
 
@@ -116,6 +123,20 @@ async function ensureSchema() {
                 "updated_at"
               ])
               .withPrimaryKey("id")
+          );
+        } catch (error) {
+          const message = String(error && error.message || error);
+          if (!/already exists|scheme[_ ]error/i.test(message)) {
+            throw error;
+          }
+        }
+
+        try {
+          await session.createTable(
+            SESSIONS_TABLE,
+            new LeadsTableDescription()
+              .withTextColumns(["token_hash", "created_at", "expires_at"])
+              .withPrimaryKey("token_hash")
           );
         } catch (error) {
           const message = String(error && error.message || error);
@@ -245,6 +266,209 @@ UPSERT INTO leads (
   await driver.tableClient.withSession(session => session.executeQuery(query, params));
 }
 
+
+async function queryNative(text, parameters = {}) {
+  const driver = await getDriver();
+  return driver.queryClient.do({
+    fn: async session => {
+      const result = await session.execute({
+        text,
+        parameters,
+        rowMode: RowType.Native
+      });
+      const { resultSets, opFinished } = result;
+      const first = await resultSets.next();
+      const rows = [];
+      if (!first.done && first.value) {
+        for await (const row of first.value.rows) rows.push(row);
+      }
+      await opFinished;
+      return rows;
+    }
+  });
+}
+
+function adminPasswordSettings() {
+  const value = String(process.env.ADMIN_PASSWORD_HASH || "");
+  const parts = value.split(":");
+  if (parts.length !== 3 || parts[0] !== "scrypt" || !/^[a-f0-9]{32,128}$/i.test(parts[1]) || !/^[a-f0-9]{64,256}$/i.test(parts[2])) {
+    return null;
+  }
+  return {
+    salt: Buffer.from(parts[1], "hex"),
+    hash: Buffer.from(parts[2], "hex"),
+    raw: value
+  };
+}
+
+function verifyAdminPassword(password, settings) {
+  if (typeof password !== "string" || password.length < 1 || password.length > 256) return false;
+  const candidate = crypto.scryptSync(password, settings.salt, settings.hash.length, {
+    N: 16384,
+    r: 8,
+    p: 1,
+    maxmem: 64 * 1024 * 1024
+  });
+  return candidate.length === settings.hash.length && crypto.timingSafeEqual(candidate, settings.hash);
+}
+
+function getSessionSigningKey(settings) {
+  return crypto.createHash("sha256")
+    .update("TapeStudio admin session signing v1:")
+    .update(settings.raw)
+    .digest();
+}
+
+function createSessionToken(settings) {
+  const tokenId = crypto.randomBytes(32).toString("hex");
+  const signature = crypto.createHmac("sha256", getSessionSigningKey(settings))
+    .update(tokenId)
+    .digest("hex");
+  return { token: tokenId + "." + signature, tokenId };
+}
+
+function parseBearerToken(headers) {
+  const auth = getHeader(headers, "authorization");
+  const match = /^Bearer ([a-f0-9]{64}\.[a-f0-9]{64})$/i.exec(auth);
+  return match ? match[1] : "";
+}
+
+function hashSessionId(tokenId) {
+  return crypto.createHash("sha256").update(tokenId).digest("hex");
+}
+
+function verifySessionSignature(token, settings) {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [tokenId, signature] = parts;
+  if (!/^[a-f0-9]{64}$/i.test(tokenId) || !/^[a-f0-9]{64}$/i.test(signature)) return null;
+  const expected = crypto.createHmac("sha256", getSessionSigningKey(settings))
+    .update(tokenId)
+    .digest();
+  const supplied = Buffer.from(signature, "hex");
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(expected, supplied)) return null;
+  return { tokenId, tokenHash: hashSessionId(tokenId) };
+}
+
+async function createAdminSession(settings) {
+  const driver = await getDriver();
+  await ensureSchema();
+  const { token, tokenId } = createSessionToken(settings);
+  const now = new Date();
+  const expires = new Date(now.getTime() + SESSION_TTL_MS);
+  const tokenHash = hashSessionId(tokenId);
+  const query = [
+    "DECLARE $token_hash AS Utf8;",
+    "DECLARE $created_at AS Utf8;",
+    "DECLARE $expires_at AS Utf8;",
+    "UPSERT INTO admin_sessions (token_hash, created_at, expires_at)",
+    "VALUES ($token_hash, $created_at, $expires_at);"
+  ].join("\n");
+  await driver.tableClient.withSession(session => session.executeQuery(query, {
+    $token_hash: TypedValues.utf8(tokenHash),
+    $created_at: TypedValues.utf8(now.toISOString()),
+    $expires_at: TypedValues.utf8(expires.toISOString())
+  }));
+  return { token, expires_at: expires.toISOString() };
+}
+
+async function authenticateAdmin(headers) {
+  const settings = adminPasswordSettings();
+  if (!settings) return { unavailable: true };
+  const token = parseBearerToken(headers);
+  if (!token) return { session: null };
+  const signed = verifySessionSignature(token, settings);
+  if (!signed) return { session: null };
+
+  await ensureSchema();
+  const rows = await queryNative(
+    "DECLARE $token_hash AS Utf8; SELECT expires_at FROM admin_sessions WHERE token_hash = $token_hash LIMIT 1;",
+    { $token_hash: TypedValues.utf8(signed.tokenHash) }
+  );
+  if (!rows.length) return { session: null };
+
+  const expiresAt = new Date(rows[0].expiresAt);
+  if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
+    await queryNative(
+      "DECLARE $token_hash AS Utf8; DELETE FROM admin_sessions WHERE token_hash = $token_hash;",
+      { $token_hash: TypedValues.utf8(signed.tokenHash) }
+    );
+    return { session: null };
+  }
+  return { session: signed };
+}
+
+function originAllowed(origin) {
+  if (!origin) return false;
+  return (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map(value => value.trim())
+    .filter(Boolean)
+    .includes(origin);
+}
+
+function checkLoginLimit(event) {
+  const sourceIp = String(
+    event && event.requestContext && (
+      event.requestContext.identity?.sourceIp
+      || event.requestContext.http?.sourceIp
+    ) || "unknown"
+  );
+  const key = crypto.createHash("sha256").update(sourceIp).digest("hex");
+  const now = Date.now();
+  const current = loginAttempts.get(key) || [];
+  const recent = current.filter(timestamp => now - timestamp < LOGIN_WINDOW_MS);
+  if (recent.length >= LOGIN_MAX_ATTEMPTS) {
+    loginAttempts.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  loginAttempts.set(key, recent);
+  if (loginAttempts.size > 2000) {
+    for (const [entryKey, timestamps] of loginAttempts.entries()) {
+      if (!timestamps.some(timestamp => now - timestamp < LOGIN_WINDOW_MS)) loginAttempts.delete(entryKey);
+    }
+  }
+  return true;
+}
+
+async function listAdminLeads(status) {
+  await ensureSchema();
+  const query = [
+    "DECLARE $status AS Utf8;",
+    "DECLARE $limit AS Uint64;",
+    "SELECT id, name, business_name, business_type, service, channel, contact,",
+    "message, status, admin_notes, consent_version, consent_at, created_at, updated_at",
+    "FROM leads",
+    "WHERE ($status = \\"\\" OR status = $status)",
+    "ORDER BY created_at DESC",
+    "LIMIT $limit;"
+  ].join("\n");
+  return queryNative(query, {
+    $status: TypedValues.utf8(status || ""),
+    $limit: TypedValues.uint64(100)
+  });
+}
+
+async function updateAdminLead(id, status, notes) {
+  await ensureSchema();
+  const query = [
+    "DECLARE $id AS Utf8;",
+    "DECLARE $status AS Utf8;",
+    "DECLARE $admin_notes AS Utf8;",
+    "DECLARE $updated_at AS Utf8;",
+    "UPDATE leads",
+    "SET status = $status, admin_notes = $admin_notes, updated_at = $updated_at",
+    "WHERE id = $id;"
+  ].join("\n");
+  await queryNative(query, {
+    $id: TypedValues.utf8(id),
+    $status: TypedValues.utf8(status),
+    $admin_notes: TypedValues.utf8(notes),
+    $updated_at: TypedValues.utf8(new Date().toISOString())
+  });
+}
+
 exports.handler = async function handler(event) {
   const headers = event && event.headers ? event.headers : {};
   const origin = getHeader(headers, "origin");
@@ -316,6 +540,107 @@ exports.handler = async function handler(event) {
           ? "Не удалось принять заявку. Попробуйте позже."
           : error.message
       }, origin);
+    }
+  }
+
+  if (path.startsWith("/admin") && !originAllowed(origin)) {
+    return jsonResponse(403, { ok: false, error: "Origin not allowed." }, origin);
+  }
+
+  if (method === "POST" && path === "/admin/login") {
+    try {
+      const settings = adminPasswordSettings();
+      if (!settings) {
+        return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
+      }
+      if (!checkLoginLimit(event)) {
+        return jsonResponse(429, { ok: false, error: "Слишком много попыток. Попробуйте позже." }, origin);
+      }
+      const input = readBody(event);
+      if (!verifyAdminPassword(input.password, settings)) {
+        return jsonResponse(401, { ok: false, error: "Неверный пароль." }, origin);
+      }
+      const session = await createAdminSession(settings);
+      return jsonResponse(200, {
+        ok: true,
+        token: session.token,
+        expires_at: session.expires_at
+      }, origin);
+    } catch (error) {
+      console.error("Admin login failed:", error && error.message || "unknown error");
+      return jsonResponse(500, { ok: false, error: "Не удалось выполнить вход." }, origin);
+    }
+  }
+
+  if (path.startsWith("/admin/") && !adminPasswordSettings()) {
+    return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
+  }
+
+  if (method === "GET" && path === "/admin/session") {
+    try {
+      const auth = await authenticateAdmin(headers);
+      if (auth.unavailable) return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
+      if (!auth.session) return jsonResponse(401, { ok: false, error: "Требуется вход." }, origin);
+      return jsonResponse(200, { ok: true, authenticated: true }, origin);
+    } catch (error) {
+      console.error("Admin session check failed:", error && error.message || "unknown error");
+      return jsonResponse(500, { ok: false, error: "Не удалось проверить сессию." }, origin);
+    }
+  }
+
+  if (method === "POST" && path === "/admin/logout") {
+    try {
+      const auth = await authenticateAdmin(headers);
+      if (auth.unavailable) return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
+      if (!auth.session) return jsonResponse(401, { ok: false, error: "Требуется вход." }, origin);
+      await queryNative(
+        "DECLARE $token_hash AS Utf8; DELETE FROM admin_sessions WHERE token_hash = $token_hash;",
+        { $token_hash: TypedValues.utf8(auth.session.tokenHash) }
+      );
+      return jsonResponse(200, { ok: true }, origin);
+    } catch (error) {
+      console.error("Admin logout failed:", error && error.message || "unknown error");
+      return jsonResponse(500, { ok: false, error: "Не удалось завершить сессию." }, origin);
+    }
+  }
+
+  if (method === "GET" && path === "/admin/leads") {
+    try {
+      const auth = await authenticateAdmin(headers);
+      if (auth.unavailable) return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
+      if (!auth.session) return jsonResponse(401, { ok: false, error: "Требуется вход." }, origin);
+      const requestedStatus = cleanString(event.queryStringParameters?.status, 32);
+      if (requestedStatus && !ALLOWED_STATUSES.has(requestedStatus)) {
+        return jsonResponse(400, { ok: false, error: "Недопустимый статус." }, origin);
+      }
+      const leads = await listAdminLeads(requestedStatus);
+      return jsonResponse(200, { ok: true, leads }, origin);
+    } catch (error) {
+      console.error("Admin lead list failed:", error && error.message || "unknown error");
+      return jsonResponse(500, { ok: false, error: "Не удалось загрузить заявки." }, origin);
+    }
+  }
+
+  const leadIdMatch = /^\/admin\/leads\/([a-f0-9-]{36})$/i.exec(path);
+  if (method === "PATCH" && leadIdMatch) {
+    try {
+      const auth = await authenticateAdmin(headers);
+      if (auth.unavailable) return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
+      if (!auth.session) return jsonResponse(401, { ok: false, error: "Требуется вход." }, origin);
+      const input = readBody(event);
+      const status = cleanString(input.status, 32);
+      const notes = cleanString(input.admin_notes, 2000);
+      if (!ALLOWED_STATUSES.has(status)) {
+        return jsonResponse(400, { ok: false, error: "Недопустимый статус." }, origin);
+      }
+      if (typeof input.admin_notes !== "string" || input.admin_notes.length > 2000) {
+        return jsonResponse(400, { ok: false, error: "Заметка слишком длинная или имеет неверный формат." }, origin);
+      }
+      await updateAdminLead(leadIdMatch[1], status, notes);
+      return jsonResponse(200, { ok: true }, origin);
+    } catch (error) {
+      console.error("Admin lead update failed:", error && error.message || "unknown error");
+      return jsonResponse(500, { ok: false, error: "Не удалось сохранить изменения." }, origin);
     }
   }
 
