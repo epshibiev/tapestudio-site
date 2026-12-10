@@ -44,6 +44,7 @@
 | `sa-tapestudio-restore` | Бакет `tapestudio-backups-1491085172` | `storage.viewer` | Чтение архивов для восстановления |
 | `sa-tapestudio-restore` | Тот же секрет Lockbox | `lockbox.payloadViewer` | Расшифровка архива |
 | `sa-tapestudio-backup-trigger` | Функция `tapestudio-backup` | `functions.functionInvoker` | Только вызов ежедневной backup-функции |
+| `aje3njra495oeq13rr02` | Функции `tapestudio-backup` и `tapestudio-backup-restore` | `functions.functionInvoker` | Только вызов для синтетического smoke-test после deployment |
 
 **Отдельно разрешить deployment identity** `aje3njra495oeq13rr02` использовать три runtime-аккаунта: назначить ей `iam.serviceAccounts.user` на каждый из трёх аккаунтов. Это требуется, чтобы deployment смог прикрепить нужный аккаунт к версии Cloud Function или Timer Trigger.
 
@@ -92,8 +93,10 @@ Cloud Functions получает значение из Lockbox при запус
 | `TAPESTUDIO_BACKUP_SECRET_ID` | ID Lockbox secret `tapestudio-backup-encryption` |
 | `TAPESTUDIO_BACKUP_SECRET_VERSION_ID` | ID его активной версии |
 | `TAPESTUDIO_RESTORE_DATABASE_ID` | ID БД `tapestudio-restore-test` |
+| `TAPESTUDIO_BACKUP_BUCKET_VERSIONING_ENABLED` | Строка `true`, только после включения versioning в консоли и повторной проверки |
+| `TAPESTUDIO_BACKUP_BUCKET_LIFECYCLE_VERIFIED` | Строка `true`, только после успешной проверки правил Lifecycle |
 
-Это только идентификаторы ресурсов, не содержимое ключа.
+Это только идентификаторы ресурсов и статусы настроек, не содержимое ключа. Последние две переменные являются fail-closed флагами: workflow не развернёт backup-функции и Timer, пока они не установлены в `true`.
 
 ## 7. Запустить проверку и развернуть резервирование
 
