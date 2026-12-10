@@ -1,132 +1,18 @@
-name: TapeStudio — encrypted leads backup
+name: TapeStudio — legacy GitHub backup disabled
 
 on:
-  schedule:
-    - cron: "37 2 * * *"
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "scripts/backup-leads.cjs"
-      - "scripts/check-ydb-backup-access.cjs"
-      - ".github/workflows/backup-leads.yml"
 
 permissions:
   contents: read
-  id-token: write
-
-concurrency:
-  group: tapestudio-encrypted-leads-backup
-  cancel-in-progress: false
-
-env:
-  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
-  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
-  YC_DATABASE_ENDPOINT: grpcs://ydb.serverless.yandexcloud.net:2135
-  YC_DATABASE_PATH: /ru-central1/b1gpv87lutckv2a3psk7/etno1mnmqpvtepa47vhk
-  YC_BUCKET_NAME: tapestudio-assets-1491085172
-  TAPESTUDIO_BACKUP_ENCRYPTION_KEY: ${{ secrets.TAPESTUDIO_BACKUP_ENCRYPTION_KEY }}
 
 jobs:
-  backup:
-    name: Export, encrypt, upload, and verify CRM backup
+  blocked:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Validate backup script JavaScript syntax
-        run: node --check scripts/backup-leads.cjs
-
-      - name: Install YDB SDK and validate backup tooling
-        shell: bash
+      - name: Fail closed — personal data must stay in Yandex Cloud
         run: |
-          set -euo pipefail
-          npm install --prefix "$RUNNER_TEMP/tapestudio-backup" --no-save --no-package-lock --no-audit --no-fund ydb-sdk@5.11.1
-          node --check scripts/check-ydb-backup-access.cjs
-          node --check scripts/backup-leads.cjs
-          echo "PASS: YDB access probe and encrypted backup script passed Node.js syntax validation."
-
-      - name: Exchange GitHub OIDC token for temporary Yandex IAM credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --input-type=module <<'NODE'
-          const fail = message => {
-            console.error(message);
-            process.exit(1);
-          };
-          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-          if (!requestUrl || !requestToken) fail("GitHub OIDC environment is missing.");
-
-          const oidcUrl = new URL(requestUrl);
-          oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
-          const oidcResponse = await fetch(oidcUrl, {
-            headers: { Authorization: `Bearer ${requestToken}` }
-          });
-          if (!oidcResponse.ok) fail(`GitHub OIDC request failed: HTTP ${oidcResponse.status}`);
-
-          const subjectToken = (await oidcResponse.json()).value;
-          if (!subjectToken) fail("GitHub did not return an OIDC token.");
-          console.log(`::add-mask::${subjectToken}`);
-
-          const body = new URLSearchParams({
-            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
-            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-            audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
-            subject_token: subjectToken,
-            subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
-          });
-          const response = await fetch("https://auth.yandex.cloud/oauth/token", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body
-          });
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok || !data.access_token) {
-            fail(`Yandex Cloud token exchange failed: HTTP ${response.status}; ${data.error_description || data.error || "unknown error"}`);
-          }
-
-          console.log(`::add-mask::${data.access_token}`);
-          const fs = await import("node:fs");
-          fs.appendFileSync(process.env.GITHUB_ENV, "YC_IAM_TOKEN=" + data.access_token + "\n", { mode: 0o600 });
-          console.log("PASS: ephemeral Yandex IAM token obtained; no static access keys were created.");
-          NODE
-
-      - name: Check whether backup encryption key is configured
-        id: key
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${TAPESTUDIO_BACKUP_ENCRYPTION_KEY:-}" ]]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Encrypted backup is not running yet. Add TAPESTUDIO_BACKUP_ENCRYPTION_KEY (64 hex characters) to repository Actions secrets to enable it."
-          else
-            if [[ ! "$TAPESTUDIO_BACKUP_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
-              echo "::error::TAPESTUDIO_BACKUP_ENCRYPTION_KEY must be exactly 64 hexadecimal characters."
-              exit 1
-            fi
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "::add-mask::$TAPESTUDIO_BACKUP_ENCRYPTION_KEY"
-            echo "PASS: a correctly formatted backup encryption key is configured."
-          fi
-
-      - name: Confirm read-only YDB access through SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          export NODE_PATH="$RUNNER_TEMP/tapestudio-backup/node_modules"
-          node scripts/check-ydb-backup-access.cjs
-
-      - name: Create encrypted backup and verify private Object Storage copy
-        if: steps.key.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          export NODE_PATH="$RUNNER_TEMP/tapestudio-backup/node_modules"
-          node scripts/backup-leads.cjs
+          echo "::error::This legacy workflow is intentionally disabled."
+          echo "Lead records must not be exported, decrypted or restored on GitHub-hosted runners."
+          echo "Use Yandex Cloud backup functions after their dedicated service accounts and private bucket are provisioned."
+          exit 1
