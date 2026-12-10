@@ -12,7 +12,7 @@ const {
 
 const TABLE_NAME = "leads";
 const SESSIONS_TABLE = "admin_sessions";
-const LOGIN_ATTEMPTS_TABLE = "admin_login_attempts";
+const LOGIN_ATTEMPTS_TABLE = "admin_login_attempt_events";
 const CONSENT_VERSION = "privacy-draft-0.1";
 const MAX_BODY_BYTES = 8 * 1024;
 const ALLOWED_CHANNELS = new Set(["WhatsApp", "Telegram", "Телефон", "Email"]);
@@ -147,8 +147,8 @@ async function ensureSchema() {
           await session.createTable(
             LOGIN_ATTEMPTS_TABLE,
             new LeadsTableDescription()
-              .withTextColumns(["ip_hash", "window_start", "attempts", "blocked_until", "updated_at"])
-              .withPrimaryKey("ip_hash")
+              .withTextColumns(["id", "ip_hash", "attempted_at"])
+              .withPrimaryKey("id")
           );
         } catch (error) {
           const message = String(error && error.message || error);
@@ -429,72 +429,50 @@ async function checkLoginLimit(event) {
   const now = new Date();
   const nowIso = now.toISOString();
   const cutoffIso = new Date(now.getTime() - LOGIN_WINDOW_MS).toISOString();
-  const blockedUntil = new Date(now.getTime() + LOGIN_WINDOW_MS).toISOString();
 
   await ensureSchema();
 
-  const existing = await queryNative(
-    "DECLARE $ip_hash AS Utf8; SELECT ip_hash FROM admin_login_attempts WHERE ip_hash = $ip_hash LIMIT 1;",
-    { $ip_hash: TypedValues.utf8(ipHash) }
+  // Only keep the current sliding window for this hashed source IP.
+  await queryNative(
+    "DECLARE $ip_hash AS Utf8; DECLARE $cutoff AS Utf8; DELETE FROM admin_login_attempt_events WHERE ip_hash = $ip_hash AND attempted_at < $cutoff;",
+    {
+      $ip_hash: TypedValues.utf8(ipHash),
+      $cutoff: TypedValues.utf8(cutoffIso)
+    }
   );
 
-  if (!existing.length) {
-    try {
-      await queryNative(
-        [
-          "DECLARE $ip_hash AS Utf8;",
-          "DECLARE $now AS Utf8;",
-          "INSERT INTO admin_login_attempts (ip_hash, window_start, attempts, blocked_until, updated_at)",
-          "VALUES ($ip_hash, $now, \"0\", \"\", $now);"
-        ].join("\n"),
-        {
-          $ip_hash: TypedValues.utf8(ipHash),
-          $now: TypedValues.utf8(nowIso)
-        }
-      );
-    } catch (error) {
-      // A concurrent first request may have created this primary-key row.
-      if (!/already exists|duplicate|key.*exist|precondition/i.test(String(error && error.message || error))) {
-        throw error;
+  const countAttempts = async () => {
+    const rows = await queryNative(
+      "DECLARE $ip_hash AS Utf8; DECLARE $cutoff AS Utf8; SELECT COUNT(*) AS total FROM admin_login_attempt_events WHERE ip_hash = $ip_hash AND attempted_at >= $cutoff;",
+      {
+        $ip_hash: TypedValues.utf8(ipHash),
+        $cutoff: TypedValues.utf8(cutoffIso)
       }
-    }
-  }
+    );
+    return Number(rows[0]?.total || 0);
+  };
+
+  const currentAttempts = await countAttempts();
+  if (currentAttempts >= LOGIN_MAX_ATTEMPTS) return false;
 
   await queryNative(
     [
+      "DECLARE $id AS Utf8;",
       "DECLARE $ip_hash AS Utf8;",
-      "DECLARE $cutoff AS Utf8;",
-      "DECLARE $now AS Utf8;",
-      "DECLARE $blocked_until AS Utf8;",
-      "DECLARE $max_attempts AS Uint64;",
-      "UPDATE admin_login_attempts",
-      "SET",
-      "  window_start = IF(window_start < $cutoff, $now, window_start),",
-      "  attempts = CAST(IF(window_start < $cutoff, CAST(1 AS Uint64), CAST(attempts AS Uint64) + CAST(1 AS Uint64)) AS Utf8),",
-      "  blocked_until = IF(window_start < $cutoff, CAST(\"\" AS Utf8), IF(CAST(attempts AS Uint64) + CAST(1 AS Uint64) > $max_attempts, $blocked_until, blocked_until)),",
-      "  updated_at = $now",
-      "WHERE ip_hash = $ip_hash;"
+      "DECLARE $attempted_at AS Utf8;",
+      "INSERT INTO admin_login_attempt_events (id, ip_hash, attempted_at)",
+      "VALUES ($id, $ip_hash, $attempted_at);"
     ].join("\n"),
     {
+      $id: TypedValues.utf8(crypto.randomUUID()),
       $ip_hash: TypedValues.utf8(ipHash),
-      $cutoff: TypedValues.utf8(cutoffIso),
-      $now: TypedValues.utf8(nowIso),
-      $blocked_until: TypedValues.utf8(blockedUntil),
-      $max_attempts: TypedValues.uint64(LOGIN_MAX_ATTEMPTS)
+      $attempted_at: TypedValues.utf8(nowIso)
     }
   );
 
-  const rows = await queryNative(
-    "DECLARE $ip_hash AS Utf8; SELECT attempts, blocked_until FROM admin_login_attempts WHERE ip_hash = $ip_hash LIMIT 1;",
-    { $ip_hash: TypedValues.utf8(ipHash) }
-  );
-  if (!rows.length) {
-    throw new Error("Persistent administrator login limit row is missing after update.");
-  }
-
-  const attempts = Number(rows[0].attempts || 0);
-  const blockedAt = rows[0].blockedUntil ? Date.parse(rows[0].blockedUntil) : 0;
-  return attempts <= LOGIN_MAX_ATTEMPTS && !(Number.isFinite(blockedAt) && blockedAt > Date.now());
+  // Re-read after the insert. Concurrent bursts can cause at most a small race
+  // window, while the API Gateway's independent global login cap adds a second layer.
+  return (await countAttempts()) <= LOGIN_MAX_ATTEMPTS;
 }
 
 function makeLeadCursor(lead) {
@@ -876,11 +854,11 @@ async function runStorageRoundTripTest() {
     if (rateLimitIpHash) {
       try {
         await queryNative(
-          "DECLARE $ip_hash AS Utf8; DELETE FROM admin_login_attempts WHERE ip_hash = $ip_hash;",
+          "DECLARE $ip_hash AS Utf8; DELETE FROM admin_login_attempt_events WHERE ip_hash = $ip_hash;",
           { $ip_hash: TypedValues.utf8(rateLimitIpHash) }
         );
         const remainingAttempts = await queryNative(
-          "DECLARE $ip_hash AS Utf8; SELECT ip_hash FROM admin_login_attempts WHERE ip_hash = $ip_hash LIMIT 1;",
+          "DECLARE $ip_hash AS Utf8; SELECT id FROM admin_login_attempt_events WHERE ip_hash = $ip_hash LIMIT 1;",
           { $ip_hash: TypedValues.utf8(rateLimitIpHash) }
         );
         if (remainingAttempts.length) {
