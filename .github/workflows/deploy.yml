@@ -36,6 +36,7 @@ jobs:
               parser.close()
           html=Path("index.html").read_text(encoding="utf-8")
           js=Path("app.js").read_text(encoding="utf-8")
+          admin_js=Path("admin.js").read_text(encoding="utf-8")
           for field in ("name", "business", "businessType", "service", "channel", "contact", "message", "consent"):
               assert f'name="{field}"' in html, f"Missing form field: {field}"
           assert 'href="privacy.html"' in html, "Privacy draft link missing"
@@ -43,7 +44,10 @@ jobs:
           assert "LEADS_INTAKE_ENABLED = false" in js, "Public lead intake must remain disabled before legal approval"
           assert "if (!LEADS_INTAKE_ENABLED)" in js, "Disabled form must not transmit personal data"
           assert "данные не отправлены" in js, "Disabled form must clearly tell visitors that no data was sent"
-          assert Path("styles.css").exists() and Path("app.js").exists()
+          assert "localStorage" not in admin_js and "sessionStorage" not in admin_js, "Do not persist administrator bearer tokens in browser storage"
+          assert 'params.set("cursor", cursor)' in admin_js, "CRM pagination cursor missing"
+          assert "exportAllLeads" in admin_js and "createLeadsCsv" in admin_js, "CRM full export missing"
+          assert Path("admin.html").exists() and Path("styles.css").exists() and Path("app.js").exists()
           print("TapeStudio static checks passed.")
           PY
 
