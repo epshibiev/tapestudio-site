@@ -599,7 +599,7 @@ async function runStorageRoundTripTest() {
     const revokeQuery = [
       "DECLARE $token_hash AS Utf8;",
       "DELETE FROM admin_sessions WHERE token_hash = $token_hash;"
-    ].join("\\n");
+    ].join("\n");
     await driver.tableClient.withSession(session => session.executeQuery(revokeQuery, {
       $token_hash: TypedValues.utf8(sessionTokenHash)
     }));
@@ -638,7 +638,7 @@ async function runStorageRoundTripTest() {
         const cleanupSessionQuery = [
           "DECLARE $token_hash AS Utf8;",
           "DELETE FROM admin_sessions WHERE token_hash = $token_hash;"
-        ].join("\\n");
+        ].join("\n");
         await driver.tableClient.withSession(session => session.executeQuery(cleanupSessionQuery, {
           $token_hash: TypedValues.utf8(sessionTokenHash)
         }));
