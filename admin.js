@@ -198,8 +198,10 @@ function createLeadCard(lead) {
 
   const save = createText("button", "admin-save-button", "Сохранить изменения ↗");
   save.type = "button";
+  const remove = createText("button", "admin-delete-button", "Удалить заявку навсегда");
+  remove.type = "button";
   const saveMessage = createText("span", "admin-save-message", "");
-  actions.append(statusLabel, notesLabel, save, saveMessage);
+  actions.append(statusLabel, notesLabel, save, remove, saveMessage);
   details.append(detailGrid, actions);
   card.append(details);
 
@@ -208,6 +210,34 @@ function createLeadCard(lead) {
     details.hidden = !open;
     toggle.textContent = open ? "Свернуть заявку ↑" : "Открыть заявку ↗";
     toggle.setAttribute("aria-expanded", String(open));
+  });
+
+  remove.addEventListener("click", async () => {
+    const confirmed = window.confirm(
+      "Удалить заявку " + (lead.name || "без имени") + " навсегда?\n\nЭта операция удалит обращение из базы и не может быть отменена."
+    );
+    if (!confirmed) return;
+
+    remove.disabled = true;
+    save.disabled = true;
+    saveMessage.textContent = "Удаляем…";
+    saveMessage.classList.remove("is-error");
+    try {
+      await api("/admin/leads/" + encodeURIComponent(lead.id), { method: "DELETE" });
+      allLeads = allLeads.filter(item => item.id !== lead.id);
+      setMessage(dashboardMessage, "Заявка удалена. Обновляем общие счётчики…");
+      await loadLeads();
+    } catch (error) {
+      if (error.status === 401) {
+        showLogin("Сессия истекла. Войдите снова.");
+        return;
+      }
+      saveMessage.textContent = error.message || "Не удалось удалить заявку.";
+      saveMessage.classList.add("is-error");
+    } finally {
+      remove.disabled = false;
+      save.disabled = false;
+    }
   });
 
   save.addEventListener("click", async () => {
