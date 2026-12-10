@@ -17,8 +17,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Check JavaScript syntax
-        run: node --check app.js
+      - name: Check JavaScript syntax, backup functions and package metadata
+        run: |
+          set -euo pipefail
+          node --check app.js
+          node --check admin.js
+          node --check backend/backup-functions/index.js
+          node -e "JSON.parse(require('node:fs').readFileSync('backend/backup-functions/package.json', 'utf8'))"
       - name: Validate required page elements and paths
         run: |
           python - <<'PY'
@@ -27,7 +32,7 @@ jobs:
           class Check(HTMLParser):
               def error(self, message):
                   raise RuntimeError(message)
-          for name in ("index.html", "privacy.html"):
+          for name in ("index.html", "admin.html", "privacy.html", "consent.html"):
               p=Path(name)
               assert p.exists(), f"Missing {name}"
               parser=Check()
@@ -39,6 +44,7 @@ jobs:
           for field in ("name", "business", "businessType", "service", "channel", "contact", "message", "consent"):
               assert f'name="{field}"' in html, f"Missing form field: {field}"
           assert 'href="privacy.html"' in html, "Privacy draft link missing"
+          assert 'href="consent.html"' in html, "Separate consent document link missing"
           assert "localStorage" not in js, "Do not store leads in browser localStorage"
           assert "LEADS_INTAKE_ENABLED = false" in js, "Public lead intake must remain disabled before legal approval"
           assert "if (!LEADS_INTAKE_ENABLED)" in js, "Disabled form must not transmit personal data"
@@ -47,6 +53,7 @@ jobs:
           assert 'params.set("cursor", cursor)' in admin_js, "CRM pagination cursor missing"
           assert "exportAllLeads" in admin_js and "createLeadsCsv" in admin_js, "CRM full export missing"
           assert Path("admin.html").exists() and Path("styles.css").exists() and Path("app.js").exists()
+          assert Path("backend/backup-functions/index.js").exists() and Path("backend/backup-functions/package.json").exists()
           print("TapeStudio static checks passed.")
           PY
 
