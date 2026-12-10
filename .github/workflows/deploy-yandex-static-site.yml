@@ -5,11 +5,7 @@ on:
     branches: [main]
     paths:
       - "index.html"
-      - "admin.html"
-      - "privacy.html"
-      - "consent.html"
       - "app.js"
-      - "admin.js"
       - "styles.css"
       - ".github/workflows/deploy-yandex-static-site.yml"
   workflow_dispatch:
@@ -46,11 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           node --check app.js
-          node --check admin.js
           test -s index.html
-          test -s admin.html
-          test -s privacy.html
-          test -s consent.html
           test -s styles.css
           python - <<'PY'
           from pathlib import Path
@@ -62,15 +54,18 @@ jobs:
               "facebook.net",
               "doubleclick.net",
           )
-          for name in ("index.html", "admin.html", "privacy.html", "consent.html", "styles.css", "app.js", "admin.js"):
+          for name in ("index.html", "styles.css", "app.js"):
               content = Path(name).read_text(encoding="utf-8").lower()
               matches = [domain for domain in forbidden if domain in content]
               assert not matches, f"Unreviewed third-party dependency in {name}: {matches}"
+          html = Path("index.html").read_text(encoding="utf-8")
+          app = Path("app.js").read_text(encoding="utf-8")
+          assert "https://t.me/pshibiev_el" in html, "Telegram contact link is missing."
+          assert "mailto:epshibiev24@gmail.com" in html, "Email contact link is missing."
+          assert "leadForm" not in html and "consent.html" not in html and "privacy.html" not in html
+          assert "API_BASE" not in app and "fetch(" not in app
           PY
-          grep -q 'LEADS_INTAKE_ENABLED = false' app.js
-          grep -q 'consent.html' index.html
-          grep -q 'privacy.html' index.html
-          echo "PASS: local frontend assets validated; lead intake remains disabled; no known third-party tracking/font requests."
+          echo "PASS: direct Telegram/email contact validated; no public form or client-side lead API."
 
       - name: Exchange GitHub OIDC identity for temporary Yandex IAM token
         shell: bash
@@ -197,11 +192,7 @@ jobs:
 
           const files = [
             ["index.html", "text/html; charset=utf-8"],
-            ["admin.html", "text/html; charset=utf-8"],
-            ["privacy.html", "text/html; charset=utf-8"],
-            ["consent.html", "text/html; charset=utf-8"],
             ["app.js", "application/javascript; charset=utf-8"],
-            ["admin.js", "application/javascript; charset=utf-8"],
             ["styles.css", "text/css; charset=utf-8"]
           ];
 
@@ -221,8 +212,21 @@ jobs:
             console.log("PASS: uploaded " + file + " (" + body.length + " bytes).");
           }
 
+          // Remove previously published admin and unfinished legal draft pages from the public bucket.
+          for (const file of ["admin.html", "admin.js", "privacy.html", "consent.html"]) {
+            const response = await fetch("https://storage.yandexcloud.net/" + bucketName + "/" + file, {
+              method: "DELETE",
+              headers: { Authorization: "Bearer " + token },
+              signal: AbortSignal.timeout(20000)
+            });
+            if (!response.ok && response.status !== 404) {
+              throw new Error("Could not remove retired public asset " + file + ": HTTP " + response.status);
+            }
+            console.log("PASS: retired public asset removed: " + file + ".");
+          }
+
           const publicBase = process.env.YC_SITE_ORIGIN;
-          for (const file of ["index.html", "admin.html", "privacy.html", "consent.html", "app.js", "admin.js", "styles.css"]) {
+          for (const file of ["index.html", "app.js", "styles.css"]) {
             const response = await fetch(publicBase + "/" + file, {
               cache: "no-store",
               headers: { "Cache-Control": "no-cache" },
@@ -245,7 +249,8 @@ jobs:
             "## Yandex Object Storage frontend deployment\n\n" +
             "- Production candidate URL: " + publicBase + "/\n" +
             "- Separate public bucket; anonymous object reads enabled, anonymous listing and configuration reads disabled.\n" +
-            "- Static HTML/CSS/JS only. No form submissions are enabled.\n" +
-            "- All seven assets returned HTTP 200 over HTTPS.\n",
+            "- Public contact is direct Telegram/email links; no form or client-side CRM API calls.\n" +
+            "- Old admin and unfinished legal draft pages removed from public bucket.\n" +
+            "- All three public assets returned HTTP 200 over HTTPS.\n",
             { mode: 0o600 });
           NODE
