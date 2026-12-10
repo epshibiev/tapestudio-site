@@ -501,6 +501,12 @@ exports.handler = async function handler(event) {
   }
 
   if (method === "POST" && path === "/leads") {
+    if (process.env.PUBLIC_LEADS_ENABLED !== "true") {
+      return jsonResponse(503, {
+        ok: false,
+        error: "Приём заявок временно отключён."
+      }, origin);
+    }
     try {
       const input = readBody(event);
       const validation = validateLead(input);
