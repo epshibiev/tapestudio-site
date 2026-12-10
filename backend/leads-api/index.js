@@ -470,8 +470,8 @@ async function checkLoginLimit(event) {
       "UPDATE admin_login_attempts",
       "SET",
       "  window_start = IF(window_start < $cutoff, $now, window_start),",
-      "  attempts = CAST(IF(window_start < $cutoff, 1, CAST(attempts AS Uint64) + 1) AS Utf8),",
-      "  blocked_until = IF(window_start < $cutoff, \"\", IF(CAST(attempts AS Uint64) + 1 > $max_attempts, $blocked_until, blocked_until)),",
+      "  attempts = CAST(IF(window_start < $cutoff, CAST(1 AS Uint64), CAST(attempts AS Uint64) + CAST(1 AS Uint64)) AS Utf8),",
+      "  blocked_until = IF(window_start < $cutoff, CAST(\"\" AS Utf8), IF(CAST(attempts AS Uint64) + CAST(1 AS Uint64) > $max_attempts, $blocked_until, blocked_until)),",
       "  updated_at = $now",
       "WHERE ip_hash = $ip_hash;"
     ].join("\n"),
