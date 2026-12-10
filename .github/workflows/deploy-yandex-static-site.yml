@@ -1,0 +1,240 @@
+name: TapeStudio — deploy production frontend to Yandex Object Storage
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "index.html"
+      - "admin.html"
+      - "privacy.html"
+      - "consent.html"
+      - "app.js"
+      - "admin.js"
+      - "styles.css"
+      - ".github/workflows/deploy-yandex-static-site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: tapestudio-yandex-static-site
+  cancel-in-progress: false
+
+env:
+  YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
+  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+  YC_WEB_BUCKET: tapestudio-site-web-1491085172
+  YC_SITE_ORIGIN: https://tapestudio-site-web-1491085172.website.yandexcloud.net
+
+jobs:
+  deploy:
+    name: Publish static frontend in Russian Object Storage region
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate frontend and remove outbound third-party dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check app.js
+          node --check admin.js
+          test -s index.html
+          test -s admin.html
+          test -s privacy.html
+          test -s consent.html
+          test -s styles.css
+          if grep -Eiq 'fonts\.googleapis\.com|fonts\.gstatic\.com|googletagmanager|google-analytics|facebook\.net|doubleclick\.net' index.html admin.html privacy.html consent.html styles.css app.js admin.js; then
+            echo "::error::Found an unreviewed external font, analytics or tracking dependency."
+            exit 1
+          fi
+          grep -q 'LEADS_INTAKE_ENABLED = false' app.js
+          grep -q 'consent.html' index.html
+          grep -q 'privacy.html' index.html
+          echo "PASS: local frontend assets validated; lead intake remains disabled; no known third-party tracking/font requests."
+
+      - name: Exchange GitHub OIDC identity for temporary Yandex IAM token
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          if (!requestUrl || !requestToken) throw new Error("GitHub OIDC environment is missing.");
+          const url = new URL(requestUrl);
+          url.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
+          const oidc = await fetch(url, { headers: { Authorization: "Bearer " + requestToken } });
+          if (!oidc.ok) throw new Error("GitHub OIDC request failed: HTTP " + oidc.status);
+          const subjectToken = (await oidc.json()).value;
+          if (!subjectToken) throw new Error("GitHub did not return an OIDC token.");
+          console.log("::add-mask::" + subjectToken);
+          const body = new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
+            subject_token: subjectToken,
+            subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+          });
+          const response = await fetch("https://auth.yandex.cloud/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body
+          });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || !data.access_token) {
+            throw new Error("Yandex IAM token exchange failed: HTTP " + response.status +
+              "; " + (data.error_description || data.error || "unknown error"));
+          }
+          console.log("::add-mask::" + data.access_token);
+          const fs = await import("node:fs");
+          fs.appendFileSync(process.env.GITHUB_ENV,
+            "YC_IAM_TOKEN=" + data.access_token + "\n", { mode: 0o600 });
+          console.log("PASS: temporary Yandex IAM token obtained; no static access keys created.");
+          NODE
+
+      - name: Create and configure public static site bucket; upload approved static files
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const token = process.env.YC_IAM_TOKEN;
+          const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
+          const bucketName = process.env.YC_WEB_BUCKET;
+
+          async function api(url, method = "GET", body) {
+            const response = await fetch(url, {
+              method,
+              headers,
+              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+              signal: AbortSignal.timeout(30000)
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error("Yandex API " + method + " failed: HTTP " +
+              response.status + "; " + (data.message || data.error?.message || data.error || response.statusText));
+            return data;
+          }
+
+          async function waitOperation(operation, label) {
+            if (!operation?.id) throw new Error(label + " returned no operation ID.");
+            for (let i = 0; i < 80; i++) {
+              if (operation.done) {
+                if (operation.error) throw new Error(label + " failed: " +
+                  (operation.error.message || JSON.stringify(operation.error)));
+                return operation.response || {};
+              }
+              await new Promise(resolve => setTimeout(resolve, 2000));
+              const response = await fetch("https://operation.api.cloud.yandex.net/operations/" +
+                encodeURIComponent(operation.id), { headers });
+              operation = await response.json().catch(() => ({}));
+              if (!response.ok) throw new Error(label + " operation lookup failed: HTTP " + response.status);
+            }
+            throw new Error(label + " timed out.");
+          }
+
+          const list = await api("https://storage.api.cloud.yandex.net/storage/v1/buckets?folderId=" +
+            encodeURIComponent(process.env.YC_FOLDER_ID) + "&pageSize=100");
+          let bucket = (list.buckets || []).find(x => x.name === bucketName);
+          if (!bucket) {
+            const operation = await api("https://storage.api.cloud.yandex.net/storage/v1/buckets", "POST", {
+              name: bucketName,
+              folderId: process.env.YC_FOLDER_ID,
+              defaultStorageClass: "STANDARD",
+              maxSize: "104857600",
+              anonymousAccessFlags: { read: true, list: false, configRead: false },
+              tags: [
+                { key: "project", value: "tapestudio-site" },
+                { key: "purpose", value: "public-static-frontend" }
+              ]
+            });
+            const created = await waitOperation(operation, "Create public website bucket");
+            const after = await api("https://storage.api.cloud.yandex.net/storage/v1/buckets?folderId=" +
+              encodeURIComponent(process.env.YC_FOLDER_ID) + "&pageSize=100");
+            bucket = (after.buckets || []).find(x => x.name === bucketName) || created;
+          }
+          if (!bucket?.resourceId && !bucket?.id) throw new Error("Website bucket resource ID could not be resolved.");
+
+          await api("https://storage.api.cloud.yandex.net/storage/v1/buckets/" +
+            encodeURIComponent(bucketName), "PATCH", {
+              updateMask: "anonymousAccessFlags",
+              anonymousAccessFlags: { read: true, list: false, configRead: false }
+            });
+
+          const websiteXml = [
+            '<WebsiteConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">',
+            "<IndexDocument><Suffix>index.html</Suffix></IndexDocument>",
+            "</WebsiteConfiguration>"
+          ].join("");
+          const website = await fetch("https://storage.yandexcloud.net/" + bucketName + "?website", {
+            method: "PUT",
+            headers: {
+              Authorization: "Bearer " + token,
+              "Content-Type": "application/xml"
+            },
+            body: websiteXml,
+            signal: AbortSignal.timeout(30000)
+          });
+          if (!website.ok) throw new Error("Could not configure static website hosting: HTTP " + website.status);
+
+          const files = [
+            ["index.html", "text/html; charset=utf-8"],
+            ["admin.html", "text/html; charset=utf-8"],
+            ["privacy.html", "text/html; charset=utf-8"],
+            ["consent.html", "text/html; charset=utf-8"],
+            ["app.js", "application/javascript; charset=utf-8"],
+            ["admin.js", "application/javascript; charset=utf-8"],
+            ["styles.css", "text/css; charset=utf-8"]
+          ];
+
+          for (const [file, contentType] of files) {
+            const body = fs.readFileSync(file);
+            const response = await fetch("https://storage.yandexcloud.net/" + bucketName + "/" + file, {
+              method: "PUT",
+              headers: {
+                Authorization: "Bearer " + token,
+                "Content-Type": contentType,
+                "Cache-Control": "no-cache, max-age=60"
+              },
+              body,
+              signal: AbortSignal.timeout(30000)
+            });
+            if (!response.ok) throw new Error("Upload failed for " + file + ": HTTP " + response.status);
+            console.log("PASS: uploaded " + file + " (" + body.length + " bytes).");
+          }
+
+          const publicBase = process.env.YC_SITE_ORIGIN;
+          for (const file of ["index.html", "admin.html", "privacy.html", "consent.html", "app.js", "admin.js", "styles.css"]) {
+            const response = await fetch(publicBase + "/" + file, {
+              cache: "no-store",
+              headers: { "Cache-Control": "no-cache" },
+              signal: AbortSignal.timeout(20000)
+            });
+            if (!response.ok) throw new Error("Public site verification failed for " + file + ": HTTP " + response.status);
+            const body = await response.text();
+            if (!body.trim()) throw new Error("Public site asset is empty: " + file);
+            console.log("PASS: public HTTPS GET verified for " + file + ".");
+          }
+
+          const listing = await fetch("https://storage.yandexcloud.net/" + bucketName + "?list-type=2", {
+            signal: AbortSignal.timeout(15000)
+          });
+          if (listing.status !== 403) {
+            throw new Error("Anonymous bucket listing should be forbidden; received HTTP " + listing.status);
+          }
+          console.log("PASS: public users can retrieve site files but cannot list bucket objects.");
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            "## Yandex Object Storage frontend deployment\n\n" +
+            "- Production candidate URL: " + publicBase + "/\n" +
+            "- Separate public bucket; anonymous object reads enabled, anonymous listing and configuration reads disabled.\n" +
+            "- Static HTML/CSS/JS only. No form submissions are enabled.\n" +
+            "- All seven assets returned HTTP 200 over HTTPS.\n",
+            { mode: 0o600 });
+          NODE
