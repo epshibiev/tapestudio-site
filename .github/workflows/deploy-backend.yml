@@ -189,8 +189,10 @@ jobs:
                 DATABASE: process.env.YC_DATABASE_PATH,
                 YDB_METADATA_CREDENTIALS: "1",
                 ALLOWED_ORIGINS: process.env.YC_ALLOWED_ORIGINS,
-                ADMIN_PASSWORD_HASH: process.env.YC_ADMIN_PASSWORD_HASH || "",
-                PUBLIC_LEADS_ENABLED: "false"
+                PUBLIC_LEADS_ENABLED: "false",
+                ...(process.env.YC_ADMIN_PASSWORD_HASH
+                  ? { ADMIN_PASSWORD_HASH: process.env.YC_ADMIN_PASSWORD_HASH }
+                  : {})
               },
               logOptions: { folderId, minLevel: "INFO" }
             }
