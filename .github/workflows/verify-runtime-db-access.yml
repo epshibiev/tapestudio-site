@@ -1,6 +1,8 @@
 name: TapeStudio — verify runtime access to YDB and API function
 
 on:
+  schedule:
+    - cron: "17 2 * * *"
   push:
     branches: [main]
     paths:
