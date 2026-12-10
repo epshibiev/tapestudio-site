@@ -1,4 +1,5 @@
 name: TapeStudio — Yandex Cloud OIDC check
+# Re-run after adding the repository's current immutable subject binding.
 
 on:
   push:
