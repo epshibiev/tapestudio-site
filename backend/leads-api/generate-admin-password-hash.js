@@ -10,36 +10,40 @@ if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== "function") {
 function readHidden(prompt) {
   return new Promise((resolve, reject) => {
     const stdin = process.stdin;
+    const decoder = new TextDecoder();
     let value = "";
     process.stdout.write(prompt);
     stdin.setRawMode(true);
     stdin.resume();
+
+    const cleanup = () => {
+      stdin.removeListener("data", onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+    };
+
     const onData = chunk => {
-      for (const byte of chunk) {
-        if (byte === 3) {
+      const decoded = decoder.decode(chunk, { stream: true });
+      for (const character of decoded) {
+        if (character === "\\u0003") {
           cleanup();
           process.stdout.write("\\nCancelled.\\n");
           reject(new Error("Cancelled"));
           return;
         }
-        if (byte === 13 || byte === 10) {
+        if (character === "\\r" || character === "\\n") {
           cleanup();
           process.stdout.write("\\n");
           resolve(value);
           return;
         }
-        if (byte === 127 || byte === 8) {
-          value = value.slice(0, -1);
+        if (character === "\\u007f" || character === "\\b") {
+          value = Array.from(value).slice(0, -1).join("");
           continue;
         }
-        if (byte >= 32 && byte <= 126) value += String.fromCharCode(byte);
+        if (character >= " " && character !== "\\u007f") value += character;
       }
     };
-    function cleanup() {
-      stdin.removeListener("data", onData);
-      stdin.setRawMode(false);
-      stdin.pause();
-    }
     stdin.on("data", onData);
   });
 }
@@ -47,7 +51,7 @@ function readHidden(prompt) {
 (async () => {
   try {
     const password = await readHidden("Придумайте пароль администратора (не менее 16 символов): ");
-    if (password.length < 16 || password.length > 256) {
+    if (Array.from(password).length < 16 || Array.from(password).length > 256) {
       throw new Error("Пароль должен содержать от 16 до 256 символов.");
     }
     const confirmation = await readHidden("Повторите пароль: ");
