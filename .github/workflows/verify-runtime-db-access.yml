@@ -174,10 +174,20 @@ jobs:
             signal: AbortSignal.timeout(15000)
           });
           const adminLogin = await adminLoginResponse.json().catch(() => ({}));
-          if (adminLoginResponse.status !== 503 || adminLogin.ok !== false) {
-            fail(`Admin login should remain disabled until a password hash is configured; got HTTP ${adminLoginResponse.status}.`);
+          if (adminLoginResponse.status !== 401 || adminLogin.ok !== false) {
+            fail(`Admin login should reject a deliberately incorrect password with HTTP 401 (not 503); got HTTP ${adminLoginResponse.status}.`);
           }
-          console.log("PASS: admin login is locked until the owner configures the password hash.");
+          console.log("PASS: administrator password hash is active and a deliberately incorrect password is rejected.");
+
+          const adminListResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/admin/leads`, {
+            headers: { Origin: "https://epshibiev.github.io" },
+            signal: AbortSignal.timeout(15000)
+          });
+          const adminList = await adminListResponse.json().catch(() => ({}));
+          if (adminListResponse.status !== 401 || adminList.ok !== false) {
+            fail(`Unauthenticated admin lead list should return HTTP 401; got HTTP ${adminListResponse.status}.`);
+          }
+          console.log("PASS: administrative lead list rejects requests without a session.");
 
           const leadResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/leads`, {
             method: "POST",
