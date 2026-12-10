@@ -25,7 +25,6 @@ jobs:
           python - <<'PY'
           from html.parser import HTMLParser
           from pathlib import Path
-          import re
           class Check(HTMLParser):
               def error(self, message):
                   raise RuntimeError(message)
@@ -46,9 +45,26 @@ jobs:
           print("TapeStudio static checks passed.")
           PY
 
-  deploy-preview:
+  build-preview:
     if: github.event_name != 'pull_request'
     needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Upload static site
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: '.'
+
+  deploy-preview:
+    if: github.event_name != 'pull_request'
+    needs: build-preview
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -58,13 +74,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v6
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
-      - name: Upload static site
-        uses: actions/upload-pages-artifact@v4
-        with:
-          path: '.'
       - name: Deploy preview
         id: deployment
         uses: actions/deploy-pages@v4
