@@ -79,44 +79,60 @@ jobs:
 
           const { spawnSync } = await import("node:child_process");
           const cli = `${process.env.HOME}/yandex-cloud/bin/yc`;
-          const result = spawnSync(cli, [
-            "--format", "json",
-            "--no-pager",
-            "ydb", "database", "list-access-bindings",
-            "--id", process.env.YC_DATABASE_ID
-          ], {
-            encoding: "utf8",
-            maxBuffer: 2 * 1024 * 1024,
-            env: { ...process.env, YC_IAM_TOKEN: iamToken }
-          });
+          const cliEnv = { ...process.env, YC_IAM_TOKEN: iamToken };
 
-          if (result.status !== 0) {
-            const detail = (result.stderr || result.stdout || "YC CLI command failed").trim();
-            fail(`Could not read YDB access bindings: ${detail.slice(0, 1200)}`);
+          function readBindings(args, label) {
+            const result = spawnSync(cli, [
+              "--format", "json",
+              "--no-pager",
+              ...args
+            ], { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env: cliEnv });
+
+            if (result.status !== 0) {
+              const detail = (result.stderr || result.stdout || "YC CLI command failed").trim();
+              fail(`Could not read ${label} access bindings: ${detail.slice(0, 1200)}`);
+            }
+
+            let payload;
+            try {
+              payload = JSON.parse(result.stdout);
+            } catch {
+              fail(`${label}: Yandex Cloud CLI returned data that was not valid JSON.`);
+            }
+            const bindings = payload.access_bindings || payload.accessBindings || [];
+            console.log(`${label}: ${bindings.length} direct access binding(s).`);
+            return bindings;
           }
 
-          let payload;
-          try {
-            payload = JSON.parse(result.stdout);
-          } catch {
-            fail("Yandex Cloud CLI returned data that was not valid JSON.");
-          }
+          const databaseBindings = readBindings(
+            ["ydb", "database", "list-access-bindings", "--id", process.env.YC_DATABASE_ID],
+            "tapestudio-leads database"
+          );
+          const folderBindings = readBindings(
+            ["resource-manager", "folder", "list-access-bindings", "--id", process.env.YC_FOLDER_ID],
+            "tapestudio-site folder"
+          );
 
-          const bindings = payload.accessBindings || payload.access_bindings || payload.bindings || [];
-          const matchingRoles = bindings
+          const rolesForRuntime = (bindings) => bindings
             .filter(binding => binding.subject?.type === "serviceAccount"
               && binding.subject?.id === process.env.YC_RUNTIME_SERVICE_ACCOUNT_ID)
             .map(binding => binding.roleId || binding.role_id)
             .filter(Boolean);
 
-          console.log(`Database access bindings read successfully. Total bindings: ${bindings.length}.`);
-          if (matchingRoles.includes("ydb.editor")) {
-            console.log("PASS: sa-tapestudio-runtime has ydb.editor on tapestudio-leads.");
-            console.log(`Other roles on this service account: ${matchingRoles.filter(role => role !== "ydb.editor").join(", ") || "none"}.`);
+          const databaseRoles = rolesForRuntime(databaseBindings);
+          const folderRoles = rolesForRuntime(folderBindings);
+
+          console.log(`Runtime service account direct database roles: ${databaseRoles.join(", ") || "none"}.`);
+          console.log(`Runtime service account direct folder roles: ${folderRoles.join(", ") || "none"}.`);
+
+          if (databaseRoles.includes("ydb.editor")) {
+            console.log("PASS: sa-tapestudio-runtime has ydb.editor directly on tapestudio-leads.");
+          } else if (folderRoles.includes("ydb.editor")) {
+            console.log("WARNING: ydb.editor is assigned at folder scope, not directly on the database. Move it to the database to follow least-privilege access.");
+            process.exit(2);
           } else {
-            console.log("MISSING: sa-tapestudio-runtime does not have ydb.editor on tapestudio-leads.");
-            console.log(`Current roles on this service account: ${matchingRoles.join(", ") || "none"}.`);
-            console.log("No cloud permissions were changed by this check.");
+            console.log("MISSING: sa-tapestudio-runtime has no direct ydb.editor binding on tapestudio-leads.");
+            console.log("No cloud permissions were changed by this read-only check.");
             process.exit(2);
           }
           NODE
