@@ -1,0 +1,197 @@
+name: TapeStudio — deploy leads API
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/leads-api/**"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
+  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_RUNTIME_SERVICE_ACCOUNT_ID: ajenkuij4rdphenga9do
+  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+  YC_FUNCTION_NAME: tapestudio-api
+  YC_DATABASE_ENDPOINT: grpcs://ydb.serverless.yandexcloud.net:2135
+  YC_DATABASE_PATH: /ru-central1/b1gpv87lutckv2a3psk7/etno1mnmqpvtepa47vhk
+  YC_ALLOWED_ORIGINS: https://epshibiev.github.io
+
+jobs:
+  deploy:
+    name: Build and deploy private YDB-backed API function
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install production dependencies and package function
+        working-directory: backend/leads-api
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --omit=dev --ignore-scripts --no-audit --no-fund
+          node --check index.js
+          zip -r -q "$GITHUB_WORKSPACE/tapestudio-leads-api.zip" index.js package.json node_modules
+          node -e 'const fs=require("fs"); const n=fs.statSync(process.argv[1]).size; console.log("Function ZIP size:", n, "bytes"); if(n > 30 * 1024 * 1024) process.exit(1)' "$GITHUB_WORKSPACE/tapestudio-leads-api.zip"
+
+      - name: Exchange GitHub OIDC token and deploy function version
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+
+          const fail = (message) => {
+            console.error(message);
+            process.exit(1);
+          };
+
+          async function getIamToken() {
+            const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+            if (!requestUrl || !requestToken) fail("GitHub OIDC environment is missing.");
+
+            const oidcUrl = new URL(requestUrl);
+            oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
+            const oidcResponse = await fetch(oidcUrl, {
+              headers: { Authorization: `Bearer ${requestToken}` }
+            });
+            if (!oidcResponse.ok) fail(`GitHub OIDC request failed: HTTP ${oidcResponse.status}`);
+
+            const subjectToken = (await oidcResponse.json()).value;
+            if (!subjectToken) fail("GitHub did not return an OIDC token.");
+            console.log(`::add-mask::${subjectToken}`);
+
+            const exchangeBody = new URLSearchParams({
+              grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+              requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
+              subject_token: subjectToken,
+              subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+            });
+            const response = await fetch("https://auth.yandex.cloud/oauth/token", {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: exchangeBody
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.access_token) {
+              fail(`Yandex Cloud token exchange failed: HTTP ${response.status}; ${data.error_description || data.error || "unknown error"}`);
+            }
+            console.log(`::add-mask::${data.access_token}`);
+            return data.access_token;
+          }
+
+          const iamToken = await getIamToken();
+          const headers = {
+            Authorization: `Bearer ${iamToken}`,
+            "Content-Type": "application/json"
+          };
+
+          async function ycRequest(url, method = "GET", body) {
+            const response = await fetch(url, {
+              method,
+              headers,
+              ...(body === undefined ? {} : { body: JSON.stringify(body) })
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              fail(`Yandex Cloud API ${response.status}: ${data.message || data.error?.message || data.error || response.statusText}`);
+            }
+            return data;
+          }
+
+          async function waitForOperation(operation, label) {
+            if (!operation?.id) fail(`${label}: no operation ID returned.`);
+            for (let attempt = 0; attempt < 80; attempt++) {
+              if (operation.done) {
+                if (operation.error) fail(`${label} failed: ${operation.error.message || JSON.stringify(operation.error)}`);
+                return operation.response || {};
+              }
+              await new Promise(resolve => setTimeout(resolve, 3000));
+              operation = await ycRequest(
+                `https://operation.api.cloud.yandex.net/operations/${encodeURIComponent(operation.id)}`
+              );
+            }
+            fail(`${label}: timed out waiting for the operation.`);
+          }
+
+          const folderId = process.env.YC_FOLDER_ID;
+          const functionName = process.env.YC_FUNCTION_NAME;
+          const functionList = await ycRequest(
+            `https://serverless-functions.api.cloud.yandex.net/functions/v1/functions?folderId=${encodeURIComponent(folderId)}&pageSize=100`
+          );
+          const existing = (functionList.functions || []).find(item => item.name === functionName);
+
+          let functionResource;
+          if (existing) {
+            functionResource = await ycRequest(
+              `https://serverless-functions.api.cloud.yandex.net/functions/v1/functions/${encodeURIComponent(existing.id)}`
+            );
+            console.log(`Using existing function ${functionName}: ${functionResource.id}.`);
+          } else {
+            const operation = await ycRequest(
+              "https://serverless-functions.api.cloud.yandex.net/functions/v1/functions",
+              "POST",
+              {
+                folderId,
+                name: functionName,
+                description: "TapeStudio lead intake API; private function backed by YDB",
+                labels: { project: "tapestudio-site", component: "leads-api", environment: "production" }
+              }
+            );
+            functionResource = await waitForOperation(operation, "Cloud Function creation");
+            if (!functionResource.id && operation.metadata?.functionId) {
+              functionResource.id = operation.metadata.functionId;
+            }
+            if (!functionResource.id) {
+              const listAfterCreate = await ycRequest(
+                `https://serverless-functions.api.cloud.yandex.net/functions/v1/functions?folderId=${encodeURIComponent(folderId)}&pageSize=100`
+              );
+              functionResource = (listAfterCreate.functions || []).find(item => item.name === functionName);
+            }
+            if (!functionResource?.id) fail("Function was created, but its ID could not be determined.");
+            console.log(`Created function ${functionName}: ${functionResource.id}.`);
+          }
+
+          const archive = fs.readFileSync(`${process.env.GITHUB_WORKSPACE}/tapestudio-leads-api.zip`);
+          const zipSize = archive.length;
+          console.log(`Deploying function package: ${zipSize} bytes.`);
+
+          const versionOperation = await ycRequest(
+            "https://serverless-functions.api.cloud.yandex.net/functions/v1/versions",
+            "POST",
+            {
+              functionId: functionResource.id,
+              runtime: "nodejs22",
+              description: `TapeStudio leads API ${process.env.GITHUB_SHA.slice(0, 7)}`,
+              entrypoint: "index.handler",
+              resources: { memory: "268435456" },
+              executionTimeout: "10s",
+              serviceAccountId: process.env.YC_RUNTIME_SERVICE_ACCOUNT_ID,
+              content: archive.toString("base64"),
+              environment: {
+                ENDPOINT: process.env.YC_DATABASE_ENDPOINT,
+                DATABASE: process.env.YC_DATABASE_PATH,
+                YDB_METADATA_CREDENTIALS: "1",
+                ALLOWED_ORIGINS: process.env.YC_ALLOWED_ORIGINS
+              },
+              logOptions: { folderId, minLevel: "INFO" }
+            }
+          );
+
+          const version = await waitForOperation(versionOperation, "Cloud Function version deployment");
+          const versionId = version.id || version.versionId || versionOperation.metadata?.functionVersionId || "created";
+          console.log(`PASS: private function ${functionName} is deployed. Function ID: ${functionResource.id}; version: ${versionId}.`);
+          console.log("The function was not made public. API Gateway will be connected after its invoker permission is scoped.");
+          NODE
