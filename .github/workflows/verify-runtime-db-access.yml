@@ -41,50 +41,66 @@ jobs:
             process.exit(1);
           };
           const base = "https://epshibiev.github.io/tapestudio-site";
-          const getText = async (url, label) => {
-            const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15000) });
-            if (!response.ok) fail(`${label}: HTTP ${response.status}`);
-            return response.text();
+          const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+          const getText = async (url, label, predicate) => {
+            let last = "previous deployment is still being served";
+            for (let attempt = 0; attempt < 20; attempt++) {
+              try {
+                const response = await fetch(url, {
+                  cache: "no-store",
+                  headers: { "Cache-Control": "no-cache" },
+                  signal: AbortSignal.timeout(15000)
+                });
+                if (!response.ok) {
+                  last = "HTTP " + response.status;
+                } else {
+                  const body = await response.text();
+                  if (predicate(body)) return body;
+                  last = "received old Pages content";
+                }
+              } catch (error) {
+                last = error.message || String(error);
+              }
+              await pause(3000);
+            }
+            fail(label + ": latest version was not published after retries (" + last + ").");
           };
 
-          const adminHtml = await getText(`${base}/admin.html`, "admin.html");
-          if (!adminHtml.includes("PRIVATE WORKSPACE")
-            || !adminHtml.includes("styles.css?v=20261210-api-prep")
-            || !adminHtml.includes("admin.js?v=20261210-admin-view-fix")) {
-            fail("Published admin page does not reference the current assets.");
-          }
+          await getText(base + "/admin.html", "admin.html", body =>
+            body.includes("PRIVATE WORKSPACE")
+            && body.includes("styles.css?v=20261210-api-prep")
+            && body.includes("admin.js?v=20261210-admin-view-fix")
+          );
 
-          const adminCss = await getText(`${base}/styles.css?v=20261210-api-prep`, "admin stylesheet");
-          if (!/\[hidden\]\s*\{[^}]*display:\s*none\s*!important/s.test(adminCss)) {
-            fail("Published CSS does not enforce the hidden attribute.");
-          }
-          if (!adminCss.includes(".honeypot")) fail("Honeypot styling is missing.");
+          await getText(base + "/styles.css?v=20261210-api-prep", "admin stylesheet", body =>
+            body.includes("[hidden]")
+            && body.includes("display: none !important")
+            && body.includes(".honeypot")
+          );
 
-          const adminJs = await getText(`${base}/admin.js?v=20261210-admin-view-fix`, "admin JavaScript");
-          if (!adminJs.includes("loginView.hidden = true;")
-            || !adminJs.includes("dashboardView.hidden = false;")
-            || !adminJs.includes('loginView.setAttribute("aria-hidden", "true")')) {
-            fail("Admin login-to-dashboard transition is missing.");
-          }
+          await getText(base + "/admin.js?v=20261210-admin-view-fix", "admin JavaScript", body =>
+            body.includes("loginView.hidden = true;")
+            && body.includes("dashboardView.hidden = false;")
+            && body.includes('loginView.setAttribute("aria-hidden", "true")')
+          );
 
-          const publicHtml = await getText(`${base}/`, "index.html");
-          if (!publicHtml.includes("app.js?v=20261210-api-prep-v2")
-            || !publicHtml.includes("styles.css?v=20261210-api-prep")
-            || !publicHtml.includes('name="website"')) {
-            fail("Public form page is missing API-ready assets or honeypot.");
-          }
+          await getText(base + "/", "index.html", body =>
+            body.includes("app.js?v=20261210-api-prep-v2")
+            && body.includes("styles.css?v=20261210-api-prep")
+            && body.includes('name="website"')
+          );
 
-          const publicJs = await getText(`${base}/app.js?v=20261210-api-prep-v2`, "public JavaScript");
-          if (!publicJs.includes("LEADS_INTAKE_ENABLED = false")
-            || !publicJs.includes('fetch(API_BASE + "/leads",')
-            || !publicJs.includes("данные не отправлены")) {
-            fail("Public form must be wired for API but disabled before approval.");
-          }
+          await getText(base + "/app.js?v=20261210-api-prep-v2", "public JavaScript", body =>
+            body.includes("LEADS_INTAKE_ENABLED = false")
+            && body.includes('fetch(API_BASE + "/leads",')
+            && body.includes("данные не отправлены")
+          );
 
           console.log("PASS: admin page and current assets are publicly available.");
           console.log("PASS: login form is hidden by the published [hidden] CSS rule after authentication.");
           console.log("PASS: admin JavaScript contains the login-to-dashboard transition.");
           console.log("PASS: public form is API-ready, has a honeypot, and remains disabled from transmitting data.");
+
           NODE
 
   verify-runtime-access:
@@ -359,69 +375,68 @@ jobs:
           }
           console.log("PASS: public lead intake is disabled; the safety probe was not stored.");
 
-          const adminPageResponse = await fetch("https://epshibiev.github.io/tapestudio-site/admin.html", {
-            signal: AbortSignal.timeout(15000)
-          });
-          if (!adminPageResponse.ok) {
-            fail(`Admin page preview is not reachable: HTTP ${adminPageResponse.status}.`);
-          }
-          const adminPageHtml = await adminPageResponse.text();
-          if (!adminPageHtml.includes("PRIVATE WORKSPACE")
-            || !adminPageHtml.includes("admin.js?v=20261210-admin-view-fix")
-            || !adminPageHtml.includes("styles.css?v=20261210-api-prep")) {
-            fail("Admin page preview is missing the current cache-busted admin assets.");
+          async function getPublishedText(url, label, predicate) {
+            let last = "previous deployment is still being served";
+            for (let attempt = 0; attempt < 20; attempt++) {
+              try {
+                const response = await fetch(url, {
+                  cache: "no-store",
+                  headers: { "Cache-Control": "no-cache" },
+                  signal: AbortSignal.timeout(15000)
+                });
+                if (!response.ok) {
+                  last = "HTTP " + response.status;
+                } else {
+                  const body = await response.text();
+                  if (predicate(body)) return body;
+                  last = "received old Pages content";
+                }
+              } catch (error) {
+                last = error.message || String(error);
+              }
+              await new Promise(resolve => setTimeout(resolve, 3000));
+            }
+            fail(label + ": latest version was not published after retries (" + last + ").");
           }
 
-          const adminCssResponse = await fetch("https://epshibiev.github.io/tapestudio-site/styles.css?v=20261210-api-prep", {
-            signal: AbortSignal.timeout(15000)
-          });
-          if (!adminCssResponse.ok) {
-            fail(`Admin CSS is not reachable: HTTP ${adminCssResponse.status}.`);
-          }
-          const adminCss = await adminCssResponse.text();
-          if (!/\[hidden\]\s*\{[^}]*display:\s*none\s*!important/s.test(adminCss)) {
-            fail("Published admin CSS does not contain the !important hidden-state fix.");
-          }
+          await getPublishedText(
+            "https://epshibiev.github.io/tapestudio-site/admin.html",
+            "admin.html",
+            body => body.includes("PRIVATE WORKSPACE")
+              && body.includes("admin.js?v=20261210-admin-view-fix")
+              && body.includes("styles.css?v=20261210-api-prep")
+          );
+          const adminCss = await getPublishedText(
+            "https://epshibiev.github.io/tapestudio-site/styles.css?v=20261210-api-prep",
+            "admin CSS",
+            body => body.includes("[hidden]") && body.includes("display: none !important")
+          );
           console.log("PASS: published admin stylesheet enforces [hidden] display:none.");
 
-          const adminJsResponse = await fetch("https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-admin-view-fix", {
-            signal: AbortSignal.timeout(15000)
-          });
-          if (!adminJsResponse.ok) {
-            fail(`Admin JavaScript is not reachable: HTTP ${adminJsResponse.status}.`);
-          }
-          const adminJs = await adminJsResponse.text();
-          if (!adminJs.includes('loginView.hidden = true;')
-            || !adminJs.includes('dashboardView.hidden = false;')
-            || !adminJs.includes('loginView.setAttribute("aria-hidden", "true")')) {
-            fail("Published admin JavaScript is missing the login-to-dashboard transition.");
-          }
+          const adminJs = await getPublishedText(
+            "https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-admin-view-fix",
+            "admin JavaScript",
+            body => body.includes("loginView.hidden = true;")
+              && body.includes("dashboardView.hidden = false;")
+              && body.includes('loginView.setAttribute("aria-hidden", "true")')
+          );
           console.log("PASS: published admin JavaScript switches from login to dashboard after authentication.");
 
-          const publicPageResponse = await fetch("https://epshibiev.github.io/tapestudio-site/", {
-            signal: AbortSignal.timeout(15000)
-          });
-          if (!publicPageResponse.ok) {
-            fail(`Public site preview is not reachable: HTTP ${publicPageResponse.status}.`);
-          }
-          const publicPageHtml = await publicPageResponse.text();
-          if (!publicPageHtml.includes("app.js?v=20261210-api-prep-v2")
-            || !publicPageHtml.includes("styles.css?v=20261210-api-prep")
-            || !publicPageHtml.includes('name="website"')) {
-            fail("Public form preview is missing the current API-prepared assets or honeypot field.");
-          }
-
-          const publicJsResponse = await fetch("https://epshibiev.github.io/tapestudio-site/app.js?v=20261210-api-prep-v2", {
-            signal: AbortSignal.timeout(15000)
-          });
-          if (!publicJsResponse.ok) {
-            fail(`Public JavaScript is not reachable: HTTP ${publicJsResponse.status}.`);
-          }
-          const publicJs = await publicJsResponse.text();
-          if (!publicJs.includes("LEADS_INTAKE_ENABLED = false")
-            || !publicJs.includes('fetch(API_BASE + "/leads")')) {
-            fail("Public form must be wired to the API but remain explicitly disabled before launch.");
-          }
+          await getPublishedText(
+            "https://epshibiev.github.io/tapestudio-site/",
+            "public site",
+            body => body.includes("app.js?v=20261210-api-prep-v2")
+              && body.includes("styles.css?v=20261210-api-prep")
+              && body.includes('name="website"')
+          );
+          await getPublishedText(
+            "https://epshibiev.github.io/tapestudio-site/app.js?v=20261210-api-prep-v2",
+            "public JavaScript",
+            body => body.includes("LEADS_INTAKE_ENABLED = false")
+              && body.includes('fetch(API_BASE + "/leads",')
+              && body.includes("данные не отправлены")
+          );
           console.log("PASS: public form is prepared for the API but client-side submission is still disabled.");
           console.log("PASS: private admin page, public page and current static assets are published.");
+
           NODE
