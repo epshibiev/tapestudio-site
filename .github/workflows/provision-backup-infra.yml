@@ -1,4 +1,4 @@
-name: TapeStudio — provision isolated backup infrastructure
+name: TapeStudio — verify isolated backup infrastructure
 
 on:
   push:
@@ -22,7 +22,6 @@ env:
   YC_GITHUB_AUDIENCE: https://github.com/epshibiev
   YC_BACKUP_BUCKET: tapestudio-backups-1491085172
   YC_RESTORE_DATABASE: tapestudio-restore-test
-  YC_LOCKBOX_SECRET: tapestudio-backup-encryption
   YC_BACKUP_SERVICE_ACCOUNT_ID: ${{ vars.TAPESTUDIO_BACKUP_SERVICE_ACCOUNT_ID }}
   YC_RESTORE_SERVICE_ACCOUNT_ID: ${{ vars.TAPESTUDIO_RESTORE_SERVICE_ACCOUNT_ID }}
   YC_TRIGGER_SERVICE_ACCOUNT_ID: ${{ vars.TAPESTUDIO_BACKUP_TRIGGER_SERVICE_ACCOUNT_ID }}
@@ -30,10 +29,10 @@ env:
   YC_BACKUP_SECRET_VERSION_ID: ${{ vars.TAPESTUDIO_BACKUP_SECRET_VERSION_ID }}
 
 jobs:
-  provision:
-    name: Create isolated YDB, private bucket and Lockbox key
+  verify:
+    name: Verify Russian backup resources and owner-created IAM identities
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
 
@@ -41,7 +40,23 @@ jobs:
         with:
           node-version: 22
 
-      - name: Exchange GitHub OIDC identity for temporary Yandex IAM token
+      - name: Validate owner-provided resource IDs and backup function code
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in YC_BACKUP_SERVICE_ACCOUNT_ID YC_RESTORE_SERVICE_ACCOUNT_ID YC_TRIGGER_SERVICE_ACCOUNT_ID YC_BACKUP_SECRET_ID YC_BACKUP_SECRET_VERSION_ID; do
+            value="$(printenv "$name" || true)"
+            if [[ -z "$value" ]]; then
+              echo "::error::$name is missing. Create the Yandex resource and add the matching TAPESTUDIO_* GitHub Actions variable."
+              exit 1
+            fi
+          done
+          node --check backend/backup-functions/index.js
+          node -e "JSON.parse(require('node:fs').readFileSync('backend/backup-functions/package.json','utf8'))"
+          echo "PASS: resource identifiers and backup/restore source syntax verified."
+          echo "No backup key payload or customer data is required in GitHub."
+
+      - name: Exchange GitHub OIDC identity for a temporary Yandex IAM token
         shell: bash
         run: |
           set -euo pipefail
@@ -74,27 +89,23 @@ jobs:
               "; " + (data.error_description || data.error || "unknown error"));
           }
           console.log("::add-mask::" + data.access_token);
-          if (!process.env.GITHUB_ENV) throw new Error("GITHUB_ENV is unavailable.");
           const fs = await import("node:fs");
           fs.appendFileSync(process.env.GITHUB_ENV,
             "YC_IAM_TOKEN=" + data.access_token + "\n", { mode: 0o600 });
-          console.log("PASS: temporary Yandex IAM token obtained; no static keys created.");
+          console.log("PASS: temporary Yandex IAM token obtained; no static access keys created.");
           NODE
 
-      - name: Provision isolated resources and least-privilege bindings
+      - name: Verify resource location, bucket privacy, retention and IAM identities
         shell: bash
         run: |
           set -euo pipefail
           node --input-type=module <<'NODE'
           import fs from "node:fs";
-          import crypto from "node:crypto";
 
-          const token = process.env.YC_IAM_TOKEN;
+          const env = process.env;
+          const token = env.YC_IAM_TOKEN;
           if (!token) throw new Error("YC_IAM_TOKEN is missing.");
-          const folderId = process.env.YC_FOLDER_ID;
-          const cloudId = process.env.YC_CLOUD_ID;
           const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
-          const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
           const fail = message => { throw new Error(message); };
 
           async function api(url, method = "GET", body) {
@@ -106,237 +117,131 @@ jobs:
             });
             const data = await response.json().catch(() => ({}));
             if (!response.ok) {
-              fail("Yandex API " + method + " " + url + " failed: HTTP " +
-                response.status + "; " + (data.message || data.error?.message || data.error || response.statusText));
+              fail("Yandex API " + method + " failed: HTTP " + response.status +
+                "; " + (data.message || data.error?.message || data.error || response.statusText));
             }
             return data;
           }
 
-          async function waitOperation(operation, label) {
-            if (!operation?.id) fail(label + " returned no operation ID.");
-            for (let i = 0; i < 80; i++) {
-              if (operation.done) {
-                if (operation.error) fail(label + " failed: " +
-                  (operation.error.message || JSON.stringify(operation.error)));
-                return operation.response || {};
-              }
-              await sleep(2500);
-              operation = await api("https://operation.api.cloud.yandex.net/operations/" +
-                encodeURIComponent(operation.id));
-            }
-            fail(label + " timed out.");
+          const saList = await api(
+            "https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts?folderId=" +
+            encodeURIComponent(env.YC_FOLDER_ID) + "&pageSize=100"
+          );
+          const accounts = saList.serviceAccounts || [];
+          for (const [label, id] of [
+            ["backup", env.YC_BACKUP_SERVICE_ACCOUNT_ID],
+            ["restore", env.YC_RESTORE_SERVICE_ACCOUNT_ID],
+            ["backup-trigger", env.YC_TRIGGER_SERVICE_ACCOUNT_ID]
+          ]) {
+            const account = accounts.find(x => x.id === id);
+            if (!account) fail("Configured " + label +
+              " service account id is not present in the selected folder. Check the ID and folder.");
+            console.log("PASS: dedicated " + label + " account exists: " + account.name + ".");
           }
 
-          async function listServiceAccounts() {
-            const result = await api("https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts?folderId=" +
-              encodeURIComponent(folderId) + "&pageSize=100");
-            return result.serviceAccounts || [];
+          const databases = await api(
+            "https://ydb.api.cloud.yandex.net/ydb/v1/databases?folderId=" +
+            encodeURIComponent(env.YC_FOLDER_ID) + "&pageSize=100"
+          );
+          const restoreDb = (databases.databases || []).find(x => x.name === env.YC_RESTORE_DATABASE);
+          if (!restoreDb || !restoreDb.id) fail("Dedicated restore database is missing.");
+          const restoreDetails = await api(
+            "https://ydb.api.cloud.yandex.net/ydb/v1/databases/" + encodeURIComponent(restoreDb.id)
+          );
+          const region = restoreDetails.locationId || restoreDetails.location_id || "";
+          if (region && region !== "ru-central1") fail("Restore database is not in ru-central1.");
+          if (!region) console.log("::warning::YDB API did not return locationId in the detail response; verify ru-central1 in the console.");
+          if (String(restoreDetails.status || restoreDb.status || "").toUpperCase() === "STOPPED") {
+            await api(
+              "https://ydb.api.cloud.yandex.net/ydb/v1/databases/" + encodeURIComponent(restoreDb.id) + ":start",
+              "POST",
+              {}
+            );
           }
+          console.log("PASS: isolated restore database exists; id=" + restoreDb.id + "; region=" + (region || "not reported") + ".");
 
-          
-const requiredVariables = [
-  ["TAPESTUDIO_BACKUP_SERVICE_ACCOUNT_ID", process.env.YC_BACKUP_SERVICE_ACCOUNT_ID],
-  ["TAPESTUDIO_RESTORE_SERVICE_ACCOUNT_ID", process.env.YC_RESTORE_SERVICE_ACCOUNT_ID],
-  ["TAPESTUDIO_BACKUP_TRIGGER_SERVICE_ACCOUNT_ID", process.env.YC_TRIGGER_SERVICE_ACCOUNT_ID],
-  ["TAPESTUDIO_BACKUP_SECRET_ID", process.env.YC_BACKUP_SECRET_ID],
-  ["TAPESTUDIO_BACKUP_SECRET_VERSION_ID", process.env.YC_BACKUP_SECRET_VERSION_ID]
-];
-for (const [name, value] of requiredVariables) {
-  if (!value) fail(name + " is missing. Create the Yandex resource manually, then add its ID as a GitHub Actions variable.");
-}
-const existingServiceAccounts = await listServiceAccounts();
-for (const [label, id] of [
-  ["backup", process.env.YC_BACKUP_SERVICE_ACCOUNT_ID],
-  ["restore", process.env.YC_RESTORE_SERVICE_ACCOUNT_ID],
-  ["backup-trigger", process.env.YC_TRIGGER_SERVICE_ACCOUNT_ID]
-]) {
-  const account = existingServiceAccounts.find(item => item.id === id);
-  if (!account) fail("Configured " + label + " service account is not visible in the selected folder. Verify its ID and folder.");
-  console.log("PASS: found dedicated " + label + " service account " + account.name + ".");
-}
+          const buckets = await api(
+            "https://storage.api.cloud.yandex.net/storage/v1/buckets?folderId=" +
+            encodeURIComponent(env.YC_FOLDER_ID) + "&pageSize=100"
+          );
+          const bucket = (buckets.buckets || []).find(x => x.name === env.YC_BACKUP_BUCKET);
+          if (!bucket) fail("Dedicated backup bucket is missing.");
+          console.log("PASS: separate backup bucket exists: " + env.YC_BACKUP_BUCKET + ".");
 
-          const databaseList = await api("https://ydb.api.cloud.yandex.net/ydb/v1/databases?folderId=" +
-            encodeURIComponent(folderId) + "&pageSize=100");
-          let restoreDb = (databaseList.databases || []).find(x => x.name === process.env.YC_RESTORE_DATABASE);
-          if (!restoreDb) {
-            const operation = await api("https://ydb.api.cloud.yandex.net/ydb/v1/databases", "POST", {
-              folderId,
-              name: process.env.YC_RESTORE_DATABASE,
-              description: "Isolated TapeStudio backup restore verification; contains synthetic test data only.",
-              locationId: "ru-central1",
-              serverlessDatabase: {
-                storageSizeLimit: "1073741824",
-                provisionedRcuLimit: "0",
-              },
-              deletionProtection: true,
-              labels: { project: "tapestudio-site", purpose: "backup-restore-test" }
-            });
-            const created = await waitOperation(operation, "Create isolated restore YDB");
-            const after = await api("https://ydb.api.cloud.yandex.net/ydb/v1/databases?folderId=" +
-              encodeURIComponent(folderId) + "&pageSize=100");
-            restoreDb = (after.databases || []).find(x => x.name === process.env.YC_RESTORE_DATABASE);
-            if (!restoreDb && created.id) restoreDb = created;
-            if (!restoreDb?.id) fail("Could not resolve isolated restore database.");
-            console.log("PASS: isolated restore database created.");
-          } else {
-            console.log("PASS: isolated restore database already exists.");
-          }
-          const restoreDbId = restoreDb.id || restoreDb.databaseId;
-          if (!restoreDbId) fail("Restore database ID is missing.");
-          if (String(restoreDb.status || "").toUpperCase() === "STOPPED") {
-            await api("https://ydb.api.cloud.yandex.net/ydb/v1/databases/" +
-              encodeURIComponent(restoreDbId) + ":start", "POST", {});
-          }
-          const restoreDbPath = "/ru-central1/" + cloudId + "/" + restoreDbId;
-
-          const bucketList = await api("https://storage.api.cloud.yandex.net/storage/v1/buckets?folderId=" +
-            encodeURIComponent(folderId) + "&pageSize=100");
-          let bucket = (bucketList.buckets || []).find(x => x.name === process.env.YC_BACKUP_BUCKET);
-          if (!bucket) {
-            const operation = await api("https://storage.api.cloud.yandex.net/storage/v1/buckets", "POST", {
-              name: process.env.YC_BACKUP_BUCKET,
-              folderId,
-              defaultStorageClass: "STANDARD",
-              maxSize: "1073741824",
-              anonymousAccessFlags: { read: false, list: false, configRead: false },
-              tags: [
-                { key: "project", value: "tapestudio-site" },
-                { key: "purpose", value: "encrypted-backups" }
-              ]
-            });
-            const created = await waitOperation(operation, "Create dedicated backup bucket");
-            const after = await api("https://storage.api.cloud.yandex.net/storage/v1/buckets?folderId=" +
-              encodeURIComponent(folderId) + "&pageSize=100");
-            bucket = (after.buckets || []).find(x => x.name === process.env.YC_BACKUP_BUCKET);
-            if (!bucket && created.name) bucket = created;
-            if (!bucket?.resourceId) fail("Could not resolve backup bucket resource ID.");
-            console.log("PASS: dedicated private backup bucket created.");
-          } else {
-            console.log("PASS: dedicated backup bucket already exists.");
-          }
-          const bucketResourceId = bucket.resourceId || bucket.id;
-          if (!bucketResourceId) fail("Bucket resource ID is missing.");
-
-          await api("https://storage.api.cloud.yandex.net/storage/v1/buckets/" +
-            encodeURIComponent(process.env.YC_BACKUP_BUCKET), "PATCH", {
+          await api(
+            "https://storage.api.cloud.yandex.net/storage/v1/buckets/" +
+            encodeURIComponent(env.YC_BACKUP_BUCKET),
+            "PATCH",
+            {
               updateMask: "anonymousAccessFlags",
               anonymousAccessFlags: { read: false, list: false, configRead: false }
-            });
+            }
+          );
+          console.log("PASS: anonymous bucket object reads, listing and configuration reads are disabled.");
 
+          const anonymousList = await fetch(
+            "https://storage.yandexcloud.net/" + env.YC_BACKUP_BUCKET + "?list-type=2",
+            { signal: AbortSignal.timeout(15000) }
+          );
+          if (anonymousList.status !== 403) {
+            fail("Anonymous backup bucket listing must return HTTP 403; got HTTP " + anonymousList.status + ".");
+          }
+          console.log("PASS: anonymous users cannot list the backup bucket.");
+
+          const versioning = await fetch(
+            "https://storage.yandexcloud.net/" + env.YC_BACKUP_BUCKET + "?versioning",
+            { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) }
+          );
           let versioningEnabled = false;
-          let lifecycleConfigured = false;
-
-          try {
-            const versioningUrl = "https://storage.yandexcloud.net/" +
-              process.env.YC_BACKUP_BUCKET + "?versioning";
-            const versioningXml = "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>";
-            const versioning = await fetch(versioningUrl, {
-              method: "PUT",
-              headers: {
-                Authorization: "Bearer " + token,
-                "Content-Type": "application/xml"
-              },
-              body: versioningXml,
-              signal: AbortSignal.timeout(30000)
-            });
-            if (!versioning.ok) throw new Error("HTTP " + versioning.status);
-            versioningEnabled = true;
-            console.log("PASS: backup bucket versioning enabled.");
-          } catch (error) {
-            console.log("::warning::Bucket versioning was not enabled by the deployment identity: " +
-              (error.message || String(error)) + ". Folder administrator must enable versioning before production use.");
+          if (versioning.ok) {
+            const xml = await versioning.text();
+            versioningEnabled = /<Status>\s*Enabled\s*<\/Status>/i.test(xml);
           }
+          if (versioningEnabled) console.log("PASS: backup bucket versioning is enabled.");
+          else console.log("::warning::Backup bucket versioning is not enabled. Owner must enable versioning before production.");
 
-          const lifecycleXml = [
-            "<LifecycleConfiguration>",
-            "<Rule><ID>delete-lead-backups-after-30-days</ID><Status>Enabled</Status>",
-            "<Filter><Prefix>backups/leads/</Prefix></Filter>",
-            "<Expiration><Days>30</Days></Expiration>",
-            "<NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays></NoncurrentVersionExpiration></Rule>",
-            "<Rule><ID>delete-verification-backups-after-7-days</ID><Status>Enabled</Status>",
-            "<Filter><Prefix>backups/verification/</Prefix></Filter>",
-            "<Expiration><Days>7</Days></Expiration>",
-            "<NoncurrentVersionExpiration><NoncurrentDays>7</NoncurrentDays></NoncurrentVersionExpiration></Rule>",
-            "<Rule><ID>abort-incomplete-backup-uploads</ID><Status>Enabled</Status>",
-            "<Filter><Prefix></Prefix></Filter>",
-            "<AbortIncompleteMultipartUpload><DaysAfterInitiation>2</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>",
-            "</LifecycleConfiguration>"
-          ].join("");
-          try {
-            const md5 = crypto.createHash("md5").update(lifecycleXml).digest("base64");
-            const lifecycle = await fetch("https://storage.yandexcloud.net/" +
-              process.env.YC_BACKUP_BUCKET + "?lifecycle", {
-              method: "PUT",
-              headers: {
-                Authorization: "Bearer " + token,
-                "Content-Type": "application/xml",
-                "Content-MD5": md5
-              },
-              body: lifecycleXml,
-              signal: AbortSignal.timeout(30000)
-            });
-            if (!lifecycle.ok) throw new Error("HTTP " + lifecycle.status +
-              "; " + (await lifecycle.text()).slice(0, 250));
-            lifecycleConfigured = true;
-            console.log("PASS: backup lifecycle retention configured.");
-          } catch (error) {
-            console.log("::warning::Bucket lifecycle rules were not configured by the deployment identity: " +
-              (error.message || String(error)) + ". Retention automation must be completed by the folder administrator.");
+          const lifecycle = await fetch(
+            "https://storage.yandexcloud.net/" + env.YC_BACKUP_BUCKET + "?lifecycle",
+            { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) }
+          );
+          let lifecycleVerified = false;
+          if (lifecycle.ok) {
+            const xml = await lifecycle.text();
+            lifecycleVerified = [
+              "delete-lead-backups-after-30-days",
+              "delete-verification-backups-after-7-days",
+              "abort-incomplete-backup-uploads"
+            ].every(rule => xml.includes(rule));
           }
+          if (lifecycleVerified) console.log("PASS: backup lifecycle rules were read back from Object Storage.");
+          else console.log("::warning::Could not confirm all lifecycle rules. Verify retention rules in Yandex Console.");
 
-          console.log("BACKUP_BUCKET=" + process.env.YC_BACKUP_BUCKET +
-            " versioning=" + versioningEnabled +
-            " lifecycle=" + lifecycleConfigured);
-          
-const secretId = process.env.YC_BACKUP_SECRET_ID;
-const secretVersionId = process.env.YC_BACKUP_SECRET_VERSION_ID;
-console.log("NOTICE: Lockbox identifiers were supplied by the folder owner.");
-console.log("NOTICE: Assign lockbox.payloadViewer on this one secret to backup and restore service accounts in Yandex Console.");
-console.log("NOTICE: The key payload is never exported to or printed by GitHub.");
-
-          const backupSa = await ensureServiceAccount(
-            "sa-tapestudio-backup", "Read-only production YDB export; encrypted backup upload."
-          );
-          const restoreSa = await ensureServiceAccount(
-            "sa-tapestudio-restore", "Restore verification in isolated YDB only; read-only backup access."
-          );
-          const triggerSa = await ensureServiceAccount(
-            "sa-tapestudio-backup-trigger", "Can invoke the TapeStudio scheduled backup function only."
-          );
-
-          const config = {
-            BACKUP_BUCKET: process.env.YC_BACKUP_BUCKET,
-            BACKUP_SECRET_ID: secretId,
-            BACKUP_SECRET_VERSION_ID: secretVersionId,
-            BACKUP_SERVICE_ACCOUNT_ID: process.env.YC_BACKUP_SERVICE_ACCOUNT_ID,
-            RESTORE_SERVICE_ACCOUNT_ID: process.env.YC_RESTORE_SERVICE_ACCOUNT_ID,
-            BACKUP_TRIGGER_SERVICE_ACCOUNT_ID: process.env.YC_TRIGGER_SERVICE_ACCOUNT_ID,
-            RESTORE_DATABASE_ID: restoreDbId,
-            RESTORE_DATABASE_PATH: restoreDbPath
+          const variables = {
+            BACKUP_BUCKET: env.YC_BACKUP_BUCKET,
+            BACKUP_SECRET_ID: env.YC_BACKUP_SECRET_ID,
+            BACKUP_SECRET_VERSION_ID: env.YC_BACKUP_SECRET_VERSION_ID,
+            BACKUP_SERVICE_ACCOUNT_ID: env.YC_BACKUP_SERVICE_ACCOUNT_ID,
+            RESTORE_SERVICE_ACCOUNT_ID: env.YC_RESTORE_SERVICE_ACCOUNT_ID,
+            BACKUP_TRIGGER_SERVICE_ACCOUNT_ID: env.YC_TRIGGER_SERVICE_ACCOUNT_ID,
+            RESTORE_DATABASE_ID: restoreDb.id,
+            RESTORE_DATABASE_PATH: "/ru-central1/" + env.YC_CLOUD_ID + "/" + restoreDb.id,
+            BUCKET_VERSIONING_ENABLED: String(versioningEnabled),
+            BUCKET_LIFECYCLE_VERIFIED: String(lifecycleVerified)
           };
-          const envLines = Object.entries(config).map(([k, v]) => k + "=" + v).join("\n") + "\n";
-          fs.appendFileSync(process.env.GITHUB_ENV, envLines, { mode: 0o600 });
-          
-fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            "## Yandex Cloud backup resources
-
-" +
-            "- Dedicated private backup bucket: " + config.BACKUP_BUCKET + ".
-" +
-            "- Lifecycle: lead backups 30 days; synthetic verification backups 7 days.
-" +
-            "- Bucket versioning enabled: " + versioningEnabled + " (must be true before production).
-" +
-            "- Separate restore database: " + config.RESTORE_DATABASE_ID + " in ru-central1.
-" +
-            "- Three dedicated service accounts found by ID.
-" +
-            "- Lockbox secret ID and active version ID supplied by the owner; secret payload remains inside Lockbox.
-" +
-            "- Owner must assign resource-scoped IAM roles exactly as described in docs/YANDEX-CLOUD-MANUAL-IAM-SETUP-RU.md.
-",
+          fs.appendFileSync(process.env.GITHUB_ENV,
+            Object.entries(variables).map(([k, v]) => k + "=" + v).join("\n") + "\n",
             { mode: 0o600 });
 
-          console.log("PASS: isolated backup infrastructure is provisioned. No production table was modified.");
-          NODE
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            "## Yandex Cloud backup infrastructure status\n\n" +
+            "- Dedicated private backup bucket: " + env.YC_BACKUP_BUCKET + ".\n" +
+            "- Isolated restore database: " + restoreDb.id + " (ru-central1).\n" +
+            "- Three dedicated service accounts were found.\n" +
+            "- Lockbox secret id and version id were supplied as identifiers only; the secret payload remains inside Lockbox.\n" +
+            "- Bucket versioning enabled: " + versioningEnabled + ".\n" +
+            "- Lifecycle retention rules verified: " + lifecycleVerified + ".\n" +
+            "- Resource-scoped role bindings are owner-controlled. See docs/YANDEX-CLOUD-MANUAL-IAM-SETUP-RU.md.\n",
+            { mode: 0o600 });
 
+          console.log("PASS: resource identifiers verified. No personal data was read or written.");
+          NODE
