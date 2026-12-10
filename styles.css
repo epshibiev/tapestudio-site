@@ -162,3 +162,22 @@
   opacity:.6;
   cursor:wait;
 }
+
+.admin-delete-button{
+  grid-column:1 / -1;
+  justify-self:start;
+  border:1px solid #8e4b40;
+  background:transparent;
+  color:#e19a8e;
+  padding:11px 14px;
+  font-size:10px;
+  cursor:pointer;
+}
+.admin-delete-button:hover{
+  border-color:#c96d5f;
+  color:#ffc0b5;
+}
+.admin-delete-button:disabled{
+  opacity:.55;
+  cursor:wait;
+}
