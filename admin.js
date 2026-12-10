@@ -54,6 +54,8 @@ function showLogin(message = "") {
   allLeads = [];
   dashboardView.hidden = true;
   loginView.hidden = false;
+  dashboardView.setAttribute("aria-hidden", "true");
+  loginView.setAttribute("aria-hidden", "false");
   logoutButton.hidden = true;
   if (message) setMessage(loginMessage, message, true);
 }
@@ -62,7 +64,10 @@ function showDashboard() {
   loginView.hidden = true;
   dashboardView.hidden = false;
   logoutButton.hidden = false;
+  loginView.setAttribute("aria-hidden", "true");
+  dashboardView.setAttribute("aria-hidden", "false");
   setMessage(loginMessage, "");
+  dashboardView.scrollIntoView({ behavior: "instant", block: "start" });
 }
 
 function formatDate(value) {
@@ -269,9 +274,13 @@ loginForm.addEventListener("submit", async event => {
       method: "POST",
       body: { password: passwordInput.value }
     });
+    if (!result || typeof result.token !== "string" || !result.token) {
+      throw new Error("Сервер не вернул токен авторизации.");
+    }
     sessionToken = result.token;
     passwordInput.value = "";
     showDashboard();
+    setMessage(dashboardMessage, "Вход выполнен. Загружаем заявки…");
     await loadLeads();
   } catch (error) {
     const message = error.status === 503
