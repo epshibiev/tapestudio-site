@@ -194,13 +194,142 @@ jobs:
             }
           };
 
+
+          const functionIntegration = () => ({
+            type: "cloud_functions",
+            function_id: functionId,
+            tag: "$latest",
+            service_account_id: gatewayServiceAccount,
+            payload_format_version: "1.0"
+          });
+          const optionsOperation = operationId => ({
+            operationId,
+            responses: { "204": { description: "CORS preflight." } },
+            "x-yc-apigateway-integration": functionIntegration()
+          });
+
+          openapi.paths["/admin/login"] = {
+            post: {
+              operationId: "adminLogin",
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["password"],
+                      properties: { password: { type: "string", minLength: 1, maxLength: 256 } }
+                    }
+                  }
+                }
+              },
+              responses: {
+                "200": { description: "Admin session created." },
+                "401": { description: "Invalid password." },
+                "429": { description: "Too many login attempts." },
+                "503": { description: "Admin access is not configured." }
+              },
+              "x-yc-apigateway-integration": functionIntegration()
+            },
+            options: optionsOperation("adminLoginCors")
+          };
+
+          openapi.paths["/admin/session"] = {
+            get: {
+              operationId: "adminSession",
+              responses: {
+                "200": { description: "Session is valid." },
+                "401": { description: "Login required." },
+                "503": { description: "Admin access is not configured." }
+              },
+              "x-yc-apigateway-integration": functionIntegration()
+            },
+            options: optionsOperation("adminSessionCors")
+          };
+
+          openapi.paths["/admin/logout"] = {
+            post: {
+              operationId: "adminLogout",
+              responses: {
+                "200": { description: "Session ended." },
+                "401": { description: "Login required." },
+                "503": { description: "Admin access is not configured." }
+              },
+              "x-yc-apigateway-integration": functionIntegration()
+            },
+            options: optionsOperation("adminLogoutCors")
+          };
+
+          openapi.paths["/admin/leads"] = {
+            get: {
+              operationId: "adminListLeads",
+              parameters: [{
+                name: "status",
+                in: "query",
+                required: false,
+                schema: { type: "string", enum: ["new", "in_progress", "waiting", "done", "archived"] }
+              }],
+              responses: {
+                "200": { description: "Latest lead records." },
+                "401": { description: "Login required." },
+                "503": { description: "Admin access is not configured." }
+              },
+              "x-yc-apigateway-integration": functionIntegration()
+            },
+            options: optionsOperation("adminListLeadsCors")
+          };
+
+          openapi.paths["/admin/leads/{id}"] = {
+            patch: {
+              operationId: "adminUpdateLead",
+              parameters: [{
+                name: "id",
+                in: "path",
+                required: true,
+                schema: { type: "string", format: "uuid" }
+              }],
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["status", "admin_notes"],
+                      properties: {
+                        status: { type: "string", enum: ["new", "in_progress", "waiting", "done", "archived"] },
+                        admin_notes: { type: "string", maxLength: 2000 }
+                      }
+                    }
+                  }
+                }
+              },
+              responses: {
+                "200": { description: "Lead updated." },
+                "400": { description: "Validation error." },
+                "401": { description: "Login required." },
+                "503": { description: "Admin access is not configured." }
+              },
+              "x-yc-apigateway-integration": functionIntegration()
+            },
+            options: optionsOperation("adminUpdateLeadCors")
+          };
+
           const list = await request(
             `https://serverless-apigateway.api.cloud.yandex.net/apigateways/v1/apigateways?folderId=${encodeURIComponent(folderId)}&pageSize=100`
           );
           const existing = (list.apiGateways || []).find(item => item.name === gatewayName);
           if (existing) {
-            console.log(`API Gateway already exists: ${existing.id}; name: ${gatewayName}; domain: ${existing.domain || "see gateway details"}.`);
-            console.log("No update was made to the existing gateway specification.");
+            console.log(`Updating API Gateway ${gatewayName}: ${existing.id}.`);
+            const updateOperation = await request(
+              `https://serverless-apigateway.api.cloud.yandex.net/apigateways/v1/apigateways/${encodeURIComponent(existing.id)}`,
+              "PATCH",
+              {
+                updateMask: "openapiSpec",
+                openapiSpec: JSON.stringify(openapi)
+              }
+            );
+            await waitForOperation(updateOperation, "API Gateway specification update");
+            console.log(`PASS: API Gateway routes updated. ID: ${existing.id}; domain: ${existing.domain || "see gateway details"}.`);
           } else {
             const operation = await request(
               "https://serverless-apigateway.api.cloud.yandex.net/apigateways/v1/apigateways",
