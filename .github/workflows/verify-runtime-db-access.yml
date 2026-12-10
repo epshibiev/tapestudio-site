@@ -80,12 +80,15 @@ jobs:
           const { spawnSync } = await import("node:child_process");
           const cli = `${process.env.HOME}/yandex-cloud/bin/yc`;
           const result = spawnSync(cli, [
-            "--token", iamToken,
             "--format", "json",
             "--no-pager",
             "ydb", "database", "list-access-bindings",
             "--id", process.env.YC_DATABASE_ID
-          ], { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 });
+          ], {
+            encoding: "utf8",
+            maxBuffer: 2 * 1024 * 1024,
+            env: { ...process.env, YC_IAM_TOKEN: iamToken }
+          });
 
           if (result.status !== 0) {
             const detail = (result.stderr || result.stdout || "YC CLI command failed").trim();
