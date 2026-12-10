@@ -147,16 +147,6 @@ jobs:
             return item;
           }
 
-          const backupSa = await ensureServiceAccount(
-            "sa-tapestudio-backup", "Read-only production YDB export; encrypted backup upload."
-          );
-          const restoreSa = await ensureServiceAccount(
-            "sa-tapestudio-restore", "Restore verification in isolated YDB only; read-only backup access."
-          );
-          const triggerSa = await ensureServiceAccount(
-            "sa-tapestudio-backup-trigger", "Can invoke the TapeStudio scheduled backup function only."
-          );
-
           const databaseList = await api("https://ydb.api.cloud.yandex.net/ydb/v1/databases?folderId=" +
             encodeURIComponent(folderId) + "&pageSize=100");
           let restoreDb = (databaseList.databases || []).find(x => x.name === process.env.YC_RESTORE_DATABASE);
@@ -169,8 +159,6 @@ jobs:
               serverlessDatabase: {
                 storageSizeLimit: "1073741824",
                 provisionedRcuLimit: "0",
-                enableThrottlingRcuLimit: true,
-                throttlingRcuLimit: "0"
               },
               deletionProtection: true,
               labels: { project: "tapestudio-site", purpose: "backup-restore-test" }
@@ -311,6 +299,16 @@ jobs:
             .filter(x => String(x.status || "").toUpperCase() === "ACTIVE")
             .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))[0];
           if (!version?.id) fail("No ACTIVE Lockbox secret version found.");
+
+          const backupSa = await ensureServiceAccount(
+            "sa-tapestudio-backup", "Read-only production YDB export; encrypted backup upload."
+          );
+          const restoreSa = await ensureServiceAccount(
+            "sa-tapestudio-restore", "Restore verification in isolated YDB only; read-only backup access."
+          );
+          const triggerSa = await ensureServiceAccount(
+            "sa-tapestudio-backup-trigger", "Can invoke the TapeStudio scheduled backup function only."
+          );
 
           async function addBinding(listUrl, updateUrl, roleId, serviceAccountId, label) {
             const current = await api(listUrl);
