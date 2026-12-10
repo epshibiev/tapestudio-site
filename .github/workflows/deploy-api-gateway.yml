@@ -346,6 +346,17 @@ jobs:
             options: optionsOperation("adminUpdateLeadCors")
           };
 
+          openapi.paths["/admin/leads/{id}"].delete = {
+            operationId: "adminDeleteLead",
+            responses: {
+              "200": { description: "Lead permanently deleted." },
+              "401": { description: "Login required." },
+              "404": { description: "Lead not found." },
+              "503": { description: "Admin access is not configured." }
+            },
+            "x-yc-apigateway-integration": functionIntegration()
+          };
+          
           const list = await request(
             `https://serverless-apigateway.api.cloud.yandex.net/apigateways/v1/apigateways?folderId=${encodeURIComponent(folderId)}&pageSize=100`
           );
