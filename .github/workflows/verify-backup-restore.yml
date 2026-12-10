@@ -140,7 +140,6 @@ jobs:
       - name: Restore latest encrypted backup and verify all fields
         env:
           TAPESTUDIO_BACKUP_ENCRYPTION_KEY: ${{ secrets.TAPESTUDIO_BACKUP_ENCRYPTION_KEY }}
-          YC_IAM_TOKEN: ${{ env.YC_IAM_TOKEN }}
         run: node scripts/verify-backup-restore.mjs
 
       - name: Stop disposable local YDB
