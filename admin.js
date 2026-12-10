@@ -249,12 +249,19 @@ function createLeadCard(lead) {
         method: "PATCH",
         body: { status: statusSelect.value, admin_notes: notes.value }
       });
-      lead.status = statusSelect.value;
+      const previousStatus = lead.status || "new";
+      const nextStatus = statusSelect.value;
+      lead.status = nextStatus;
       lead.adminNotes = notes.value;
+      if (latestStats && previousStatus !== nextStatus) {
+        latestStats[previousStatus] = Math.max(0, Number(latestStats[previousStatus] || 0) - 1);
+        latestStats[nextStatus] = Number(latestStats[nextStatus] || 0) + 1;
+      }
       chip.textContent = STATUS_LABELS[lead.status];
       chip.className = `status-chip status-${lead.status}`;
       saveMessage.textContent = "Сохранено";
-      renderStats();
+      renderStats(latestStats);
+      renderLeads();
     } catch (error) {
       if (error.status === 401) {
         showLogin("Сессия истекла. Войдите снова.");
