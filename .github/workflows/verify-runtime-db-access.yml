@@ -112,8 +112,11 @@ jobs:
           console.log(`YDB database status: ${databaseInfo.status || "unknown"}; configured backup schedules: ${backupSettings.length}.`);
           for (const backup of backupSettings) {
             const schedule = backup.backupSchedule || backup.backup_schedule || {};
+            const daily = schedule.dailyBackupSchedule || schedule.daily_backup_schedule || {};
+            const executeTime = daily.executeTime || daily.execute_time || {};
             const ttl = backup.backupTimeToLive || backup.backup_time_to_live || "unspecified";
-            console.log(`Backup ${backup.name || "unnamed"}: type=${backup.type || "unspecified"}, TTL=${ttl}, schedule=${Object.keys(schedule).join(",") || "none"}.`);
+            const nextExecution = schedule.nextExecuteTime || schedule.next_execute_time || "not reported";
+            console.log(`Backup ${backup.name || "unnamed"}: type=${backup.type || "unspecified"}, TTL=${ttl}, dailyAt=${executeTime.hours ?? "?"}:${String(executeTime.minutes ?? 0).padStart(2, "0")} UTC, next=${nextExecution}.`);
           }
           if (backupSettings.length === 0) {
             console.log("No explicit backup schedule is configured in the database resource. YDB Serverless automatic full backups remain available for the latest two days; longer retention would require a separately reviewed backup plan.");
