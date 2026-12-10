@@ -1,0 +1,13 @@
+{
+  "name": "tapestudio-leads-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TapeStudio lead intake Cloud Function",
+  "main": "index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ydb-sdk": "5.11.1"
+  }
+}
