@@ -21,6 +21,7 @@ env:
   YC_DATABASE_ENDPOINT: grpcs://ydb.serverless.yandexcloud.net:2135
   YC_DATABASE_PATH: /ru-central1/b1gpv87lutckv2a3psk7/etno1mnmqpvtepa47vhk
   YC_ALLOWED_ORIGINS: https://epshibiev.github.io
+  YC_API_GATEWAY_URL: https://d5d7lbt2ivjq9m0mo5g7.g4vq2kuy.apigw.yandexcloud.net
 
 jobs:
   deploy:
@@ -54,6 +55,7 @@ jobs:
           set -euo pipefail
           node --input-type=module <<'NODE'
           import fs from "node:fs";
+          import crypto from "node:crypto";
 
           const fail = (message) => {
             console.error(message);
@@ -97,6 +99,8 @@ jobs:
           }
 
           const iamToken = await getIamToken();
+          const internalSelfTestToken = crypto.randomBytes(32).toString("hex");
+          console.log(`::add-mask::${internalSelfTestToken}`);
           const headers = {
             Authorization: `Bearer ${iamToken}`,
             "Content-Type": "application/json"
@@ -181,7 +185,7 @@ jobs:
               description: `TapeStudio leads API ${process.env.GITHUB_SHA.slice(0, 7)}`,
               entrypoint: "index.handler",
               resources: { memory: "268435456" },
-              executionTimeout: "10s",
+              executionTimeout: "30s",
               serviceAccountId: process.env.YC_RUNTIME_SERVICE_ACCOUNT_ID,
               content: archive.toString("base64"),
               environment: {
@@ -190,6 +194,7 @@ jobs:
                 YDB_METADATA_CREDENTIALS: "1",
                 ALLOWED_ORIGINS: process.env.YC_ALLOWED_ORIGINS,
                 PUBLIC_LEADS_ENABLED: "false",
+                INTERNAL_SELF_TEST_TOKEN: internalSelfTestToken,
                 ...(process.env.YC_ADMIN_PASSWORD_HASH
                   ? { ADMIN_PASSWORD_HASH: process.env.YC_ADMIN_PASSWORD_HASH }
                   : {})
@@ -201,5 +206,47 @@ jobs:
           const version = await waitForOperation(versionOperation, "Cloud Function version deployment");
           const versionId = version.id || version.versionId || versionOperation.metadata?.functionVersionId || "created";
           console.log(`PASS: private function ${functionName} is deployed. Function ID: ${functionResource.id}; version: ${versionId}.`);
-          console.log("The function was not made public. API Gateway will be connected after its invoker permission is scoped.");
+          console.log("The function remains private. Running a token-gated synthetic YDB storage round-trip through HTTPS.");
+
+          let selfTestResponse;
+          let lastSelfTestError;
+          for (let attempt = 0; attempt < 8; attempt++) {
+            try {
+              selfTestResponse = await fetch(
+                `${process.env.YC_API_GATEWAY_URL}/internal/storage-self-test`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "X-TapeStudio-Self-Test": internalSelfTestToken
+                  },
+                  body: "{}",
+                  signal: AbortSignal.timeout(25000)
+                }
+              );
+              if (selfTestResponse.ok) break;
+              const responseText = await selfTestResponse.text();
+              lastSelfTestError = `HTTP ${selfTestResponse.status}: ${responseText.slice(0, 500)}`;
+            } catch (error) {
+              lastSelfTestError = error.message || String(error);
+            }
+            await new Promise(resolve => setTimeout(resolve, 3000));
+          }
+
+          if (!selfTestResponse || !selfTestResponse.ok) {
+            fail(`YDB storage round-trip self-test failed: ${lastSelfTestError || "no response"}`);
+          }
+
+          const selfTest = await selfTestResponse.json();
+          if (!selfTest.ok
+            || selfTest.checks?.write !== true
+            || selfTest.checks?.read !== true
+            || selfTest.checks?.update !== true
+            || selfTest.checks?.reread !== true
+            || selfTest.cleanup !== "completed") {
+            fail(`YDB storage round-trip returned an incomplete result: ${JSON.stringify(selfTest)}`);
+          }
+
+          console.log("PASS: synthetic record was written to YDB, read back, updated, read again, and deleted.");
+          console.log("PASS: no test lead was retained and public lead intake remains disabled.");
           NODE
