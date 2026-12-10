@@ -440,7 +440,7 @@ async function listAdminLeads(status) {
     "SELECT id, name, business_name, business_type, service, channel, contact,",
     "message, status, admin_notes, consent_version, consent_at, created_at, updated_at",
     "FROM leads",
-    "WHERE ($status = \\"\\" OR status = $status)",
+    'WHERE ($status = "" OR status = $status)',
     "ORDER BY created_at DESC",
     "LIMIT $limit;"
   ].join("\n");
