@@ -29,6 +29,7 @@ const searchInput = document.querySelector("#searchInput");
 const statusFilter = document.querySelector("#statusFilter");
 const channelFilter = document.querySelector("#channelFilter");
 const loadMoreButton = document.querySelector("#loadMoreButton");
+const exportButton = document.querySelector("#exportButton");
 
 function setMessage(element, message, isError = false) {
   element.textContent = message || "";
@@ -387,6 +388,7 @@ logoutButton.addEventListener("click", async () => {
 
 document.querySelector("#refreshButton").addEventListener("click", () => loadLeads());
 loadMoreButton.addEventListener("click", () => loadLeads({ append: true }));
+exportButton.addEventListener("click", exportAllLeads);
 
 searchInput.addEventListener("input", () => {
   clearTimeout(searchTimer);
@@ -394,6 +396,107 @@ searchInput.addEventListener("input", () => {
 });
 statusFilter.addEventListener("change", () => loadLeads());
 channelFilter.addEventListener("change", () => loadLeads());
+
+function csvCell(value) {
+  let text = value == null ? "" : String(value);
+  // Prevent spreadsheet formula injection from untrusted customer-entered fields.
+  if (/^[\\u0000-\\u0020]*[=+@-]/.test(text)) text = "'" + text;
+  return '"' + text.replace(/"/g, '""').replace(/\\r\\n?/g, "\\n") + '"';
+}
+
+function createLeadsCsv(leads) {
+  const columns = [
+    ["ID", "id"],
+    ["Дата создания", "createdAt"],
+    ["Имя", "name"],
+    ["Заведение", "businessName"],
+    ["Тип заведения", "businessType"],
+    ["Услуга", "service"],
+    ["Канал связи", "channel"],
+    ["Контакт", "contact"],
+    ["Комментарий", "message"],
+    ["Статус", "status"],
+    ["Внутренняя заметка", "adminNotes"],
+    ["Версия согласия", "consentVersion"],
+    ["Время согласия", "consentAt"],
+    ["Обновлено", "updatedAt"]
+  ];
+  const rows = [
+    columns.map(column => csvCell(column[0])).join(";"),
+    ...leads.map(lead => columns.map(([, key]) => {
+      if (key === "status") return csvCell(STATUS_LABELS[lead.status] || lead.status || "");
+      return csvCell(lead[key]);
+    }).join(";"))
+  ];
+  return "\\uFEFF" + rows.join("\\r\\n");
+}
+
+async function exportAllLeads() {
+  exportButton.disabled = true;
+  const originalLabel = exportButton.textContent;
+  exportButton.textContent = "Готовим файл…";
+  setMessage(dashboardMessage, "Собираем все заявки по текущим фильтрам…");
+
+  const params = new URLSearchParams();
+  if (statusFilter.value) params.set("status", statusFilter.value);
+  if (channelFilter.value) params.set("channel", channelFilter.value);
+  if (searchInput.value.trim()) params.set("q", searchInput.value.trim().slice(0, 120));
+
+  const exported = [];
+  let cursor = "";
+  let pages = 0;
+  const maxPages = 500;
+
+  try {
+    do {
+      if (cursor) params.set("cursor", cursor);
+      const query = params.toString();
+      const result = await api("/admin/leads" + (query ? "?" + query : ""));
+      const page = Array.isArray(result.leads) ? result.leads : [];
+      exported.push(...page);
+      cursor = typeof result.next_cursor === "string" ? result.next_cursor : "";
+      pages += 1;
+
+      setMessage(
+        dashboardMessage,
+        "Подготовлено " + exported.length + " заявок" + (cursor ? " — загружаем следующую страницу…" : " — формируем CSV…")
+      );
+
+      if (pages >= maxPages && cursor) {
+        throw new Error("Экспорт превысил лимит 50 000 строк. Уточните фильтр и повторите выгрузку.");
+      }
+    } while (cursor);
+
+    if (!exported.length) {
+      setMessage(dashboardMessage, "По текущим фильтрам нет заявок для экспорта.");
+      return;
+    }
+
+    const blob = new Blob([createLeadsCsv(exported)], {
+      type: "text/csv;charset=utf-8"
+    });
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    const datePart = new Date().toISOString().slice(0, 10);
+    anchor.href = objectUrl;
+    anchor.download = "tapestudio-leads-" + datePart + ".csv";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(objectUrl);
+
+    setMessage(dashboardMessage, "Экспорт готов: " + exported.length + " заявок. Файл сохранён на устройстве.");
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin("Сессия истекла. Войдите снова.");
+      return;
+    }
+    setMessage(dashboardMessage, error.message || "Не удалось сформировать CSV.", true);
+  } finally {
+    exportButton.disabled = false;
+    exportButton.textContent = originalLabel;
+  }
+}
 
 function getContactHref(lead) {
   const contactValue = String(lead.contact || "").trim();
