@@ -513,12 +513,15 @@ async function runStorageRoundTripTest() {
   let updatePassed = false;
   let rereadPassed = false;
   let deletePassed = false;
+  let stage = "ensure-schema";
 
   try {
+    stage = "insert-lead";
     await insertLead(testRecord);
     inserted = true;
     writePassed = true;
 
+    stage = "read-inserted-lead";
     const created = await readLeadById(id);
     if (!created) throw new Error("Inserted test record was not returned by YDB.");
     if (created.name !== testRecord.name || created.contact !== testRecord.contact
@@ -528,10 +531,12 @@ async function runStorageRoundTripTest() {
     }
     readPassed = true;
 
+    stage = "update-lead";
     const note = "SELF-TEST " + id;
     await updateAdminLead(id, "in_progress", note);
     updatePassed = true;
 
+    stage = "read-updated-lead";
     const updated = await readLeadById(id);
     if (!updated || updated.status !== "in_progress" || updated.adminNotes !== note) {
       throw new Error("Updated record did not persist the new status and note.");
@@ -549,8 +554,12 @@ async function runStorageRoundTripTest() {
       },
       cleanup: "completed"
     };
+  } catch (error) {
+    error.storageSelfTestStage = stage;
+    throw error;
   } finally {
     if (inserted) {
+      stage = "cleanup-test-lead";
       await deleteLeadById(id);
       const remaining = await readLeadById(id);
       if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
@@ -609,10 +618,12 @@ exports.handler = async function handler(event) {
       const result = await runStorageRoundTripTest();
       return jsonResponse(200, result, origin);
     } catch (error) {
-      console.error("YDB storage round-trip self-test failed:", error && error.message || "unknown error");
+      console.error("YDB storage round-trip self-test failed:", error && error.storageSelfTestStage || "unknown-stage", error && error.message || "unknown error");
       return jsonResponse(500, {
         ok: false,
-        error: "YDB storage round-trip test failed. Check function logs."
+        error: "YDB storage round-trip test failed.",
+        stage: String(error && error.storageSelfTestStage || "unknown-stage"),
+        diagnostic: String(error && error.message || "unknown error").slice(0, 800)
       }, origin);
     }
   }
