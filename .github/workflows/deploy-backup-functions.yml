@@ -19,6 +19,8 @@ env:
   YC_DATABASE_ENDPOINT: grpcs://ydb.serverless.yandexcloud.net:2135
   YC_PRODUCTION_DATABASE_PATH: /ru-central1/b1gpv87lutckv2a3psk7/etno1mnmqpvtepa47vhk
   YC_BACKUP_BUCKET: tapestudio-backups-1491085172
+  YC_BACKUP_BUCKET_VERSIONING_ENABLED: ${{ vars.TAPESTUDIO_BACKUP_BUCKET_VERSIONING_ENABLED }}
+  YC_BACKUP_BUCKET_LIFECYCLE_VERIFIED: ${{ vars.TAPESTUDIO_BACKUP_BUCKET_LIFECYCLE_VERIFIED }}
   YC_RESTORE_DATABASE_ID: ${{ vars.TAPESTUDIO_RESTORE_DATABASE_ID }}
   YC_BACKUP_SERVICE_ACCOUNT_ID: ${{ vars.TAPESTUDIO_BACKUP_SERVICE_ACCOUNT_ID }}
   YC_RESTORE_SERVICE_ACCOUNT_ID: ${{ vars.TAPESTUDIO_RESTORE_SERVICE_ACCOUNT_ID }}
@@ -48,6 +50,8 @@ jobs:
           [[ -n "$YC_TRIGGER_SERVICE_ACCOUNT_ID" ]] || { echo "::error::TAPESTUDIO_BACKUP_TRIGGER_SERVICE_ACCOUNT_ID is missing"; exit 1; }
           [[ -n "$YC_BACKUP_SECRET_ID" ]] || { echo "::error::TAPESTUDIO_BACKUP_SECRET_ID is missing"; exit 1; }
           [[ -n "$YC_BACKUP_SECRET_VERSION_ID" ]] || { echo "::error::TAPESTUDIO_BACKUP_SECRET_VERSION_ID is missing"; exit 1; }
+          [[ "$YC_BACKUP_BUCKET_VERSIONING_ENABLED" == "true" ]] || { echo "::error::Enable Object Storage versioning and set TAPESTUDIO_BACKUP_BUCKET_VERSIONING_ENABLED=true"; exit 1; }
+          [[ "$YC_BACKUP_BUCKET_LIFECYCLE_VERIFIED" == "true" ]] || { echo "::error::Verify bucket lifecycle rules and set TAPESTUDIO_BACKUP_BUCKET_LIFECYCLE_VERIFIED=true"; exit 1; }
           node --check backend/backup-functions/index.js
           echo "PASS: resource identifiers and backup/restore JavaScript syntax verified."
           echo "No backup key value or customer data is required in GitHub."
