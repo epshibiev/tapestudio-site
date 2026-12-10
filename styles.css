@@ -180,3 +180,81 @@
   opacity:.55;
   cursor:wait;
 }
+
+
+/* Direct contact links replace the public lead form. */
+.request-contact-card{
+  align-self:stretch;
+  background:#1b1715;
+  border:1px solid #594338;
+  padding:34px;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  gap:20px;
+}
+.request-contact-intro>span{
+  color:var(--gold);
+  font-size:9px;
+  font-weight:700;
+  letter-spacing:.18em;
+}
+.request-contact-intro p{
+  max-width:460px;
+  margin:12px 0 0;
+  color:#b6aaa1;
+  font-size:12px;
+  line-height:1.9;
+}
+.request-contact-actions{
+  display:grid;
+  gap:12px;
+  margin-top:4px;
+}
+.contact-button{
+  width:100%;
+  min-height:54px;
+  justify-content:space-between;
+}
+.contact-button-secondary{
+  background:transparent;
+  border:1px solid #735b4d;
+  color:#eee5dc;
+  transition:background .2s,transform .2s,border-color .2s;
+}
+.contact-button-secondary:hover{
+  background:#2a211c;
+  border-color:#b78a69;
+  transform:translateY(-2px);
+}
+.contact-button-secondary span{color:var(--gold)}
+.request-contact-note{
+  margin:0;
+  color:#82766e;
+  font-size:9px;
+  line-height:1.7;
+}
+.request-contact-details{
+  display:grid;
+  grid-template-columns:90px 1fr;
+  gap:6px 14px;
+  padding-top:16px;
+  border-top:1px solid #ffffff14;
+  align-items:center;
+}
+.request-contact-details span{
+  color:#887b72;
+  font-size:8px;
+  letter-spacing:.14em;
+}
+.request-contact-details strong{
+  color:#d7c8bb;
+  font-size:10px;
+  font-weight:500;
+  overflow-wrap:anywhere;
+}
+@media(max-width:680px){
+  .request-contact-card{padding:24px 20px;gap:17px}
+  .request-section{grid-template-columns:1fr}
+  .request-aside{margin-top:30px}
+}
