@@ -1,0 +1,132 @@
+name: TapeStudio — verify private Object Storage
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/verify-object-storage.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: tapestudio-object-storage-smoke
+  cancel-in-progress: false
+
+env:
+  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+  YC_BUCKET_NAME: tapestudio-assets-1491085172
+
+jobs:
+  verify:
+    name: Verify private bucket upload, download, and deletion
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Test Object Storage with an ephemeral GitHub OIDC IAM token
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const fail = message => {
+            console.error(message);
+            process.exitCode = 1;
+            throw new Error(message);
+          };
+
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          if (!requestUrl || !requestToken) fail("GitHub OIDC environment is missing.");
+
+          const oidcUrl = new URL(requestUrl);
+          oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
+          const oidcResponse = await fetch(oidcUrl, {
+            headers: { Authorization: `Bearer ${requestToken}` }
+          });
+          if (!oidcResponse.ok) fail(`GitHub OIDC request failed: HTTP ${oidcResponse.status}`);
+
+          const subjectToken = (await oidcResponse.json()).value;
+          if (!subjectToken) fail("GitHub did not return an OIDC token.");
+          console.log(`::add-mask::${subjectToken}`);
+
+          const exchangeBody = new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
+            subject_token: subjectToken,
+            subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+          });
+          const exchangeResponse = await fetch("https://auth.yandex.cloud/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: exchangeBody
+          });
+          const exchangeData = await exchangeResponse.json().catch(() => ({}));
+          if (!exchangeResponse.ok || !exchangeData.access_token) {
+            fail(`Yandex Cloud token exchange failed: HTTP ${exchangeResponse.status}; ${exchangeData.error_description || exchangeData.error || "unknown error"}`);
+          }
+
+          const iamToken = exchangeData.access_token;
+          console.log(`::add-mask::${iamToken}`);
+
+          const bucket = process.env.YC_BUCKET_NAME;
+          const key = `internal-health/object-storage-smoke-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}.txt`;
+          const url = `https://storage.yandexcloud.net/${bucket}/${key}`;
+          const body = `TapeStudio private Object Storage check\nrun=${process.env.GITHUB_RUN_ID}\n`;
+          let uploaded = false;
+
+          async function request(target, method, auth = true, payload) {
+            return fetch(target, {
+              method,
+              headers: {
+                ...(auth ? { Authorization: `Bearer ${iamToken}` } : {}),
+                ...(payload === undefined ? {} : { "Content-Type": "text/plain; charset=utf-8" })
+              },
+              ...(payload === undefined ? {} : { body: payload }),
+              signal: AbortSignal.timeout(20000)
+            });
+          }
+
+          try {
+            const put = await request(url, "PUT", true, body);
+            if (!put.ok) fail(`Object Storage PUT failed: HTTP ${put.status}; ${(await put.text()).slice(0, 500)}`);
+            uploaded = true;
+            console.log("PASS: authenticated PUT uploaded a private test object.");
+
+            const get = await request(url, "GET");
+            const downloaded = await get.text();
+            if (!get.ok || downloaded !== body) fail(`Object Storage GET verification failed: HTTP ${get.status}.`);
+            console.log("PASS: authenticated GET returned the exact uploaded bytes.");
+
+            const head = await request(url, "HEAD");
+            if (!head.ok) fail(`Object Storage HEAD failed: HTTP ${head.status}.`);
+            console.log("PASS: authenticated HEAD confirmed the object exists.");
+
+            const anonymousObject = await request(url, "GET", false);
+            if (anonymousObject.status !== 403 && anonymousObject.status !== 401) {
+              fail(`Private-object check expected HTTP 401/403 for anonymous access, got HTTP ${anonymousObject.status}.`);
+            }
+            console.log("PASS: anonymous users cannot read private bucket objects.");
+
+            const anonymousList = await request(`https://storage.yandexcloud.net/${bucket}?list-type=2`, "GET", false);
+            if (anonymousList.status !== 403 && anonymousList.status !== 401) {
+              fail(`Private-list check expected HTTP 401/403, got HTTP ${anonymousList.status}.`);
+            }
+            console.log("PASS: anonymous users cannot list bucket objects.");
+          } finally {
+            if (uploaded) {
+              const deletion = await request(url, "DELETE");
+              if (!deletion.ok && deletion.status !== 204) {
+                fail(`Object Storage cleanup failed: HTTP ${deletion.status}; test object may remain.`);
+              }
+              const check = await request(url, "HEAD");
+              if (check.status !== 404) {
+                fail(`Object Storage cleanup verification expected HTTP 404, got HTTP ${check.status}.`);
+              }
+              console.log("PASS: test object deleted and absence verified.");
+            }
+          }
+          NODE
