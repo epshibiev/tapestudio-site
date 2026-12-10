@@ -241,6 +241,7 @@ jobs:
           if (!selfTest.ok
             || selfTest.checks?.write !== true
             || selfTest.checks?.read !== true
+            || selfTest.checks?.admin_list !== true
             || selfTest.checks?.update !== true
             || selfTest.checks?.reread !== true
             || selfTest.cleanup !== "completed") {
