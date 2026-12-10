@@ -280,14 +280,14 @@ jobs:
           };
 
           openapi.paths["/admin/leads/{id}"] = {
+            parameters: [{
+              name: "id",
+              in: "path",
+              required: true,
+              schema: { type: "string", format: "uuid" }
+            }],
             patch: {
               operationId: "adminUpdateLead",
-              parameters: [{
-                name: "id",
-                in: "path",
-                required: true,
-                schema: { type: "string", format: "uuid" }
-              }],
               requestBody: {
                 required: true,
                 content: {
