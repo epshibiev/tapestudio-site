@@ -469,6 +469,97 @@ async function updateAdminLead(id, status, notes) {
   });
 }
 
+async function readLeadById(id) {
+  const query = [
+    "DECLARE $id AS Utf8;",
+    "SELECT id, name, business_name, business_type, service, channel, contact,",
+    "message, status, admin_notes, consent_version, consent_at, created_at, updated_at",
+    "FROM leads WHERE id = $id LIMIT 1;"
+  ].join("\n");
+  const rows = await queryNative(query, { $id: TypedValues.utf8(id) });
+  return rows[0] || null;
+}
+
+async function deleteLeadById(id) {
+  const query = [
+    "DECLARE $id AS Utf8;",
+    "DELETE FROM leads WHERE id = $id;"
+  ].join("\n");
+  await queryNative(query, { $id: TypedValues.utf8(id) });
+}
+
+async function runStorageRoundTripTest() {
+  await ensureSchema();
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const testRecord = {
+    id,
+    name: "TapeStudio automated storage test",
+    business_name: "Synthetic internal test — no customer",
+    business_type: "internal-test",
+    service: "storage-roundtrip",
+    channel: "Telegram",
+    contact: "not-a-real-contact",
+    message: "Synthetic record. It must be deleted by the same test.",
+    consent_version: "internal-test-no-personal-data",
+    consent_at: now,
+    created_at: now,
+    updated_at: now
+  };
+
+  let inserted = false;
+  let writePassed = false;
+  let readPassed = false;
+  let updatePassed = false;
+  let rereadPassed = false;
+  let deletePassed = false;
+
+  try {
+    await insertLead(testRecord);
+    inserted = true;
+    writePassed = true;
+
+    const created = await readLeadById(id);
+    if (!created) throw new Error("Inserted test record was not returned by YDB.");
+    if (created.name !== testRecord.name || created.contact !== testRecord.contact
+      || created.businessName !== testRecord.business_name
+      || created.status !== "new") {
+      throw new Error("Read-back did not match the inserted test record.");
+    }
+    readPassed = true;
+
+    const note = "SELF-TEST " + id;
+    await updateAdminLead(id, "in_progress", note);
+    updatePassed = true;
+
+    const updated = await readLeadById(id);
+    if (!updated || updated.status !== "in_progress" || updated.adminNotes !== note) {
+      throw new Error("Updated record did not persist the new status and note.");
+    }
+    rereadPassed = true;
+
+    return {
+      ok: true,
+      test_id: id,
+      checks: {
+        write: writePassed,
+        read: readPassed,
+        update: updatePassed,
+        reread: rereadPassed
+      },
+      cleanup: "completed"
+    };
+  } finally {
+    if (inserted) {
+      await deleteLeadById(id);
+      const remaining = await readLeadById(id);
+      if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
+      deletePassed = true;
+      if (!deletePassed) throw new Error("Self-test cleanup was not confirmed.");
+    }
+  }
+}
+
 exports.handler = async function handler(event) {
   const headers = event && event.headers ? event.headers : {};
   const origin = getHeader(headers, "origin");
@@ -496,6 +587,32 @@ exports.handler = async function handler(event) {
         ok: false,
         service: "tapestudio-leads-api",
         error: "Database unavailable."
+      }, origin);
+    }
+  }
+
+
+  if (method === "POST" && path === "/internal/storage-self-test") {
+    const expectedToken = String(process.env.INTERNAL_SELF_TEST_TOKEN || "");
+    const suppliedToken = getHeader(headers, "x-tapestudio-self-test");
+    const expected = Buffer.from(expectedToken);
+    const supplied = Buffer.from(suppliedToken);
+    const validToken = expected.length >= 32
+      && supplied.length === expected.length
+      && crypto.timingSafeEqual(expected, supplied);
+
+    if (!validToken) {
+      return jsonResponse(404, { ok: false, error: "Not found." }, origin);
+    }
+
+    try {
+      const result = await runStorageRoundTripTest();
+      return jsonResponse(200, result, origin);
+    } catch (error) {
+      console.error("YDB storage round-trip self-test failed:", error && error.message || "unknown error");
+      return jsonResponse(500, {
+        ok: false,
+        error: "YDB storage round-trip test failed. Check function logs."
       }, origin);
     }
   }
