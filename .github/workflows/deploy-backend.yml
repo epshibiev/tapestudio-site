@@ -26,6 +26,8 @@ jobs:
   deploy:
     name: Build and deploy private YDB-backed API function
     runs-on: ubuntu-latest
+    env:
+      YC_ADMIN_PASSWORD_HASH: ${{ secrets.TAPESTUDIO_ADMIN_PASSWORD_HASH }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -186,7 +188,9 @@ jobs:
                 ENDPOINT: process.env.YC_DATABASE_ENDPOINT,
                 DATABASE: process.env.YC_DATABASE_PATH,
                 YDB_METADATA_CREDENTIALS: "1",
-                ALLOWED_ORIGINS: process.env.YC_ALLOWED_ORIGINS
+                ALLOWED_ORIGINS: process.env.YC_ALLOWED_ORIGINS,
+                ADMIN_PASSWORD_HASH: process.env.YC_ADMIN_PASSWORD_HASH || "",
+                PUBLIC_LEADS_ENABLED: "false"
               },
               logOptions: { folderId, minLevel: "INFO" }
             }
