@@ -70,20 +70,18 @@ jobs:
           html=Path("index.html").read_text(encoding="utf-8")
           js=Path("app.js").read_text(encoding="utf-8")
           admin_js=Path("admin.js").read_text(encoding="utf-8")
-          for field in ("name", "business", "businessType", "service", "channel", "contact", "message", "consent"):
-              assert f'name="{field}"' in html, f"Missing form field: {field}"
-          assert 'href="privacy.html"' in html, "Privacy draft link missing"
-          assert 'href="consent.html"' in html, "Separate consent document link missing"
-          assert "localStorage" not in js, "Do not store leads in browser localStorage"
-          assert "LEADS_INTAKE_ENABLED = false" in js, "Public lead intake must remain disabled before legal approval"
-          assert "if (!LEADS_INTAKE_ENABLED)" in js, "Disabled form must not transmit personal data"
-          assert "данные не отправлены" in js, "Disabled form must clearly tell visitors that no data was sent"
+          assert 'href="https://t.me/pshibiev_el"' in html, "Telegram contact link missing"
+          assert 'href="mailto:epshibiev24@gmail.com' in html, "Work email link missing"
+          assert 'id="leadForm"' not in html, "Public lead form must stay removed"
+          assert "privacy.html" not in html and "consent.html" not in html, "Draft legal pages must not be linked publicly"
+          assert "API_BASE" not in js and "fetch(" not in js, "Public page must not submit or store lead data"
+          assert "localStorage" not in js, "Do not store visitor data in browser localStorage"
           assert "localStorage" not in admin_js and "sessionStorage" not in admin_js, "Do not persist administrator bearer tokens in browser storage"
-          assert 'params.set("cursor", cursor)' in admin_js, "CRM pagination cursor missing"
-          assert "exportAllLeads" in admin_js and "createLeadsCsv" in admin_js, "CRM full export missing"
+          assert 'params.set("cursor", cursor)' in admin_js, "Retained CRM code pagination check missing"
+          assert "exportAllLeads" in admin_js and "createLeadsCsv" in admin_js, "Retained CRM code export check missing"
           assert Path("admin.html").exists() and Path("styles.css").exists() and Path("app.js").exists()
           assert Path("backend/backup-functions/index.js").exists() and Path("backend/backup-functions/package.json").exists()
-          print("TapeStudio static checks passed.")
+          print("TapeStudio static checks passed: public direct contacts, no public form/API submission.")
           PY
 
   build-preview:
@@ -98,10 +96,15 @@ jobs:
       - uses: actions/checkout@v6
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+      - name: Prepare public preview assets only
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp index.html app.js styles.css dist/
       - name: Upload static site
         uses: actions/upload-pages-artifact@v4
         with:
-          path: '.'
+          path: './dist'
 
   deploy-preview:
     if: github.event_name != 'pull_request'
