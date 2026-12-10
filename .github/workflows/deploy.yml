@@ -1,5 +1,4 @@
 name: Validate and deploy TapeStudio preview
-
 on:
   push:
     branches: [main]
@@ -76,6 +75,9 @@ jobs:
       pages: write
       id-token: write
       contents: read
+    concurrency:
+      group: tapestudio-pages-deployment
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
