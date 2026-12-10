@@ -764,6 +764,13 @@ async function runStorageRoundTripTest() {
     }
     statsPassed = true;
 
+    stage = "delete-lead";
+    await deleteLeadById(secondId);
+    if (await readLeadById(secondId)) {
+      throw new Error("Lead deletion did not remove the synthetic record from YDB.");
+    }
+    const deletePassed = true;
+
     stage = "update-lead";
     const note = "SELF-TEST " + id;
     await updateAdminLead(id, "in_progress", note);
@@ -844,6 +851,7 @@ async function runStorageRoundTripTest() {
         pagination: paginationPassed,
         search: searchPassed,
         global_stats: statsPassed,
+        delete: deletePassed,
         update: updatePassed,
         reread: rereadPassed,
         session_create: sessionCreatePassed,
