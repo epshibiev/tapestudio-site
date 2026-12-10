@@ -1,146 +1,18 @@
-name: TapeStudio — isolated backup restore verification
+name: TapeStudio — legacy GitHub restore disabled
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write
-
-concurrency:
-  group: tapestudio-backup-restore-verification
-  cancel-in-progress: false
-
-env:
-  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
-  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
-  YC_BUCKET_NAME: tapestudio-assets-1491085172
-  TAPESTUDIO_BACKUP_ENCRYPTION_KEY: ${{ secrets.TAPESTUDIO_BACKUP_ENCRYPTION_KEY }}
 
 jobs:
-  restore-test:
-    name: Restore encrypted backup in disposable local YDB
+  blocked:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Validate encryption key and restore script
-        shell: bash
+      - name: Fail closed — restore only inside Yandex Cloud
         run: |
-          set -euo pipefail
-          if [[ ! "$TAPESTUDIO_BACKUP_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
-            echo "::error::TAPESTUDIO_BACKUP_ENCRYPTION_KEY must be exactly 64 hexadecimal characters."
-            exit 1
-          fi
-          echo "::add-mask::$TAPESTUDIO_BACKUP_ENCRYPTION_KEY"
-          node --check scripts/verify-backup-restore.mjs
-          echo "PASS: encryption key format and restore script syntax verified."
-
-      - name: Install current YDB JavaScript SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm install --no-save --no-package-lock --no-audit --no-fund @ydbjs/core@6.3.1 @ydbjs/query@6.3.0
-          node --check scripts/verify-backup-restore.mjs
-          echo "PASS: YDB restore verification dependencies installed."
-
-      - name: Exchange GitHub OIDC token for temporary Yandex IAM credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --input-type=module <<'NODE'
-          const fail = message => {
-            console.error(message);
-            process.exit(1);
-          };
-
-          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-          if (!requestUrl || !requestToken) fail("GitHub OIDC environment is missing.");
-
-          const oidcUrl = new URL(requestUrl);
-          oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
-          const oidcResponse = await fetch(oidcUrl, {
-            headers: { Authorization: "Bearer " + requestToken }
-          });
-          if (!oidcResponse.ok) fail("GitHub OIDC request failed: HTTP " + oidcResponse.status);
-
-          const subjectToken = (await oidcResponse.json()).value;
-          if (!subjectToken) fail("GitHub did not return an OIDC token.");
-          console.log("::add-mask::" + subjectToken);
-
-          const body = new URLSearchParams({
-            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
-            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-            audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
-            subject_token: subjectToken,
-            subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
-          });
-          const response = await fetch("https://auth.yandex.cloud/oauth/token", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body
-          });
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok || !data.access_token) {
-            fail("Yandex Cloud token exchange failed: HTTP " + response.status);
-          }
-
-          console.log("::add-mask::" + data.access_token);
-          const fs = await import("node:fs");
-          fs.appendFileSync(process.env.GITHUB_ENV, "YC_IAM_TOKEN=" + data.access_token + "\n", { mode: 0o600 });
-          console.log("PASS: temporary Yandex IAM token obtained; no static access keys were created.");
-          NODE
-
-      - name: Start disposable local YDB test cluster
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker run --detach --rm \
-            --name tapestudio-restore-ydb \
-            --hostname localhost \
-            --platform linux/amd64 \
-            --publish 2135:2135 \
-            --publish 2136:2136 \
-            --publish 8765:8765 \
-            --env GRPC_TLS_PORT=2135 \
-            --env GRPC_PORT=2136 \
-            --env MON_PORT=8765 \
-            ydbplatform/local-ydb:26.2.1.16
-
-          ready=false
-          for attempt in $(seq 1 120); do
-            if timeout 1 bash -c '</dev/tcp/127.0.0.1/2136' 2>/dev/null; then
-              ready=true
-              break
-            fi
-            sleep 2
-          done
-
-          if [[ "$ready" != "true" ]]; then
-            docker logs --tail 100 tapestudio-restore-ydb || true
-            echo "::error::Local YDB did not start within four minutes."
-            exit 1
-          fi
-          echo "PASS: disposable local YDB endpoint is accepting connections."
-
-      - name: Restore latest encrypted backup and verify all fields
-        env:
-          TAPESTUDIO_BACKUP_ENCRYPTION_KEY: ${{ secrets.TAPESTUDIO_BACKUP_ENCRYPTION_KEY }}
-        run: node scripts/verify-backup-restore.mjs
-
-      - name: Stop disposable local YDB
-        if: always()
-        shell: bash
-        run: |
-          if docker container inspect tapestudio-restore-ydb >/dev/null 2>&1; then
-            docker stop tapestudio-restore-ydb >/dev/null
-            echo "PASS: disposable local YDB cluster stopped."
-          fi
+          echo "::error::This legacy workflow is intentionally disabled."
+          echo "A production backup may contain personal data and must not be downloaded to a GitHub-hosted runner."
+          echo "Restore verification is being moved to an isolated YDB database in Yandex Cloud."
+          exit 1
