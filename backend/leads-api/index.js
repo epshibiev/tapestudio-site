@@ -12,7 +12,7 @@ const {
 
 const TABLE_NAME = "leads";
 const SESSIONS_TABLE = "admin_sessions";
-const LOGIN_ATTEMPTS_TABLE = "admin_login_attempt_events";
+const LOGIN_ATTEMPTS_TABLE = "admin_login_attempt_events_v2";
 const CONSENT_VERSION = "privacy-draft-0.1";
 const MAX_BODY_BYTES = 8 * 1024;
 const ALLOWED_CHANNELS = new Set(["WhatsApp", "Telegram", "Телефон", "Email"]);
@@ -94,6 +94,11 @@ class LeadsTableDescription extends TableDescription {
     }
     return this;
   }
+
+  withTimestampColumn(name) {
+    this.columns.push(new Column(name, Types.optional(Types.TIMESTAMP)));
+    return this;
+  }
 }
 
 async function ensureSchema() {
@@ -147,8 +152,10 @@ async function ensureSchema() {
           await session.createTable(
             LOGIN_ATTEMPTS_TABLE,
             new LeadsTableDescription()
-              .withTextColumns(["id", "ip_hash", "attempted_at"])
+              .withTextColumns(["id", "ip_hash"])
+              .withTimestampColumn("attempted_at")
               .withPrimaryKey("id")
+              .withTtl("attempted_at", 86400)
           );
         } catch (error) {
           const message = String(error && error.message || error);
@@ -427,26 +434,25 @@ async function checkLoginLimit(event) {
   );
   const ipHash = crypto.createHash("sha256").update(sourceIp).digest("hex");
   const now = new Date();
-  const nowIso = now.toISOString();
-  const cutoffIso = new Date(now.getTime() - LOGIN_WINDOW_MS).toISOString();
+  const cutoff = new Date(now.getTime() - LOGIN_WINDOW_MS);
 
   await ensureSchema();
 
-  // Only keep the current sliding window for this hashed source IP.
+  // Retain only the current sliding window for this hashed source IP.
   await queryNative(
-    "DECLARE $ip_hash AS Utf8; DECLARE $cutoff AS Utf8; DELETE FROM admin_login_attempt_events WHERE ip_hash = $ip_hash AND attempted_at < $cutoff;",
+    "DECLARE $ip_hash AS Utf8; DECLARE $cutoff AS Timestamp; DELETE FROM admin_login_attempt_events_v2 WHERE ip_hash = $ip_hash AND attempted_at < $cutoff;",
     {
       $ip_hash: TypedValues.utf8(ipHash),
-      $cutoff: TypedValues.utf8(cutoffIso)
+      $cutoff: TypedValues.timestamp(cutoff)
     }
   );
 
   const countAttempts = async () => {
     const rows = await queryNative(
-      "DECLARE $ip_hash AS Utf8; DECLARE $cutoff AS Utf8; SELECT COUNT(*) AS total FROM admin_login_attempt_events WHERE ip_hash = $ip_hash AND attempted_at >= $cutoff;",
+      "DECLARE $ip_hash AS Utf8; DECLARE $cutoff AS Timestamp; SELECT COUNT(*) AS total FROM admin_login_attempt_events_v2 WHERE ip_hash = $ip_hash AND attempted_at >= $cutoff;",
       {
         $ip_hash: TypedValues.utf8(ipHash),
-        $cutoff: TypedValues.utf8(cutoffIso)
+        $cutoff: TypedValues.timestamp(cutoff)
       }
     );
     return Number(rows[0]?.total || 0);
@@ -459,19 +465,19 @@ async function checkLoginLimit(event) {
     [
       "DECLARE $id AS Utf8;",
       "DECLARE $ip_hash AS Utf8;",
-      "DECLARE $attempted_at AS Utf8;",
-      "INSERT INTO admin_login_attempt_events (id, ip_hash, attempted_at)",
+      "DECLARE $attempted_at AS Timestamp;",
+      "INSERT INTO admin_login_attempt_events_v2 (id, ip_hash, attempted_at)",
       "VALUES ($id, $ip_hash, $attempted_at);"
     ].join("\n"),
     {
       $id: TypedValues.utf8(crypto.randomUUID()),
       $ip_hash: TypedValues.utf8(ipHash),
-      $attempted_at: TypedValues.utf8(nowIso)
+      $attempted_at: TypedValues.timestamp(now)
     }
   );
 
-  // Re-read after the insert. Concurrent bursts can cause at most a small race
-  // window, while the API Gateway's independent global login cap adds a second layer.
+  // Re-read after the insert. A 24-hour table TTL automatically removes stale
+  // events; the query-level filter enforces the 10-minute sliding window.
   return (await countAttempts()) <= LOGIN_MAX_ATTEMPTS;
 }
 
@@ -854,11 +860,11 @@ async function runStorageRoundTripTest() {
     if (rateLimitIpHash) {
       try {
         await queryNative(
-          "DECLARE $ip_hash AS Utf8; DELETE FROM admin_login_attempt_events WHERE ip_hash = $ip_hash;",
+          "DECLARE $ip_hash AS Utf8; DELETE FROM admin_login_attempt_events_v2 WHERE ip_hash = $ip_hash;",
           { $ip_hash: TypedValues.utf8(rateLimitIpHash) }
         );
         const remainingAttempts = await queryNative(
-          "DECLARE $ip_hash AS Utf8; SELECT id FROM admin_login_attempt_events WHERE ip_hash = $ip_hash LIMIT 1;",
+          "DECLARE $ip_hash AS Utf8; SELECT id FROM admin_login_attempt_events_v2 WHERE ip_hash = $ip_hash LIMIT 1;",
           { $ip_hash: TypedValues.utf8(rateLimitIpHash) }
         );
         if (remainingAttempts.length) {
