@@ -68,13 +68,13 @@ jobs:
           }
 
           const publicHtml = await getText(`${base}/`, "index.html");
-          if (!publicHtml.includes("app.js?v=20261210-api-prep")
+          if (!publicHtml.includes("app.js?v=20261210-api-prep-v2")
             || !publicHtml.includes("styles.css?v=20261210-api-prep")
             || !publicHtml.includes('name="website"')) {
             fail("Public form page is missing API-ready assets or honeypot.");
           }
 
-          const publicJs = await getText(`${base}/app.js?v=20261210-api-prep`, "public JavaScript");
+          const publicJs = await getText(`${base}/app.js?v=20261210-api-prep-v2`, "public JavaScript");
           if (!publicJs.includes("LEADS_INTAKE_ENABLED = false")
             || !publicJs.includes('fetch(API_BASE + "/leads",')
             || !publicJs.includes("данные не отправлены")) {
@@ -405,13 +405,13 @@ jobs:
             fail(`Public site preview is not reachable: HTTP ${publicPageResponse.status}.`);
           }
           const publicPageHtml = await publicPageResponse.text();
-          if (!publicPageHtml.includes("app.js?v=20261210-api-prep")
+          if (!publicPageHtml.includes("app.js?v=20261210-api-prep-v2")
             || !publicPageHtml.includes("styles.css?v=20261210-api-prep")
             || !publicPageHtml.includes('name="website"')) {
             fail("Public form preview is missing the current API-prepared assets or honeypot field.");
           }
 
-          const publicJsResponse = await fetch("https://epshibiev.github.io/tapestudio-site/app.js?v=20261210-api-prep", {
+          const publicJsResponse = await fetch("https://epshibiev.github.io/tapestudio-site/app.js?v=20261210-api-prep-v2", {
             signal: AbortSignal.timeout(15000)
           });
           if (!publicJsResponse.ok) {
