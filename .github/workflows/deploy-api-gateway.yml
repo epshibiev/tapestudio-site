@@ -208,6 +208,18 @@ jobs:
             "x-yc-apigateway-integration": functionIntegration()
           });
 
+          openapi.paths["/internal/storage-self-test"] = {
+            post: {
+              operationId: "internalStorageSelfTest",
+              responses: {
+                "200": { description: "Synthetic YDB write/read/update/delete test passed." },
+                "404": { description: "Not found." },
+                "500": { description: "Storage round-trip failed." }
+              },
+              "x-yc-apigateway-integration": functionIntegration()
+            }
+          };
+
           openapi.paths["/admin/login"] = {
             post: {
               operationId: "adminLogin",
