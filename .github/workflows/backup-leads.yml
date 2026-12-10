@@ -38,6 +38,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Validate backup script JavaScript syntax
+        run: node --check scripts/backup-leads.cjs
+
       - name: Check whether backup encryption key is configured
         id: key
         shell: bash
