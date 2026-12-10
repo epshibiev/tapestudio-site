@@ -1,10 +1,6 @@
 name: TapeStudio — verify isolated backup infrastructure
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/provision-backup-infra.yml"
   workflow_dispatch:
 
 permissions:
