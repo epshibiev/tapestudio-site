@@ -558,14 +558,12 @@ async function runStorageRoundTripTest() {
     error.storageSelfTestStage = stage;
     throw error;
   } finally {
-    if (inserted) {
-      stage = "cleanup-test-lead";
-      await deleteLeadById(id);
-      const remaining = await readLeadById(id);
-      if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
-      deletePassed = true;
-      if (!deletePassed) throw new Error("Self-test cleanup was not confirmed.");
-    }
+    stage = "cleanup-test-lead";
+    await deleteLeadById(id);
+    const remaining = await readLeadById(id);
+    if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
+    deletePassed = true;
+    if (!deletePassed) throw new Error("Self-test cleanup was not confirmed.");
   }
 }
 
