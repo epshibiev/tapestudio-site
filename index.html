@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#171311">
+<meta name="robots" content="noindex,nofollow">
 <meta name="description" content="TapeStudio — индивидуальные электронные QR-меню и сайты для ресторанов, кафе, кальянных, салонов красоты и других заведений.">
 <title>TapeStudio — цифровой образ вашего заведения</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header class="site-header">
@@ -92,13 +93,13 @@
     <div class="form-grid"><label>Тип бизнеса<select name="businessType"><option value="">Выберите тип</option><option>Ресторан</option><option>Кафе</option><option>Кальянная / лаунж</option><option>Салон красоты</option><option>Шаурмичная</option><option>Другое</option></select></label><label>Что вас интересует<select name="service"><option value="QR-меню">Электронное QR-меню</option><option value="Сайт">Сайт</option><option value="Индивидуальный проект">Индивидуальный проект</option><option value="Консультация">Пока хочу обсудить</option></select></label></div>
     <div class="form-grid"><label>Канал связи *<select name="channel" id="channel" required><option value="WhatsApp">WhatsApp</option><option value="Telegram">Telegram</option><option value="Телефон">Телефон</option><option value="Email">Email</option></select></label><label>Контакт *<input name="contact" required maxlength="160" placeholder="+7 / @username / email"></label></div>
     <label>Коротко о задаче<textarea name="message" rows="3" maxlength="1200" placeholder="Что хотелось бы создать? (необязательно)"></textarea></label>
-    <label class="consent"><input type="checkbox" name="consent" required><span>Я согласен(на) на обработку персональных данных в целях ответа на обращение. *</span></label>
+    <label class="consent"><input type="checkbox" name="consent" required><span>Я согласен(на) на обработку персональных данных в целях ответа на обращение. Ознакомился(лась) с <a href="privacy.html" target="_blank" rel="noopener">проектом политики</a>. *</span></label>
     <button class="button button-primary submit-button" type="submit">Отправить заявку <span>↗</span></button>
-    <p class="form-hint" id="formHint">Поля со звёздочкой обязательны. Не указывайте пароли и платёжные данные.</p>
+    <p class="form-hint" id="formHint">Предварительная версия: приём заявок временно отключён до подключения защищённого сервера и публикации утверждённой политики персональных данных.</p>
   </form>
 </section>
 </main>
 
 <footer class="site-footer"><a class="brand" href="#"><span class="brand-mark">T</span><span>TAPE<span class="brand-light">STUDIO</span></span></a><span>Digital products for real businesses.</span><span>© <span id="year"></span> TapeStudio</span></footer>
-<script src="/app.js" defer></script>
+<script src="app.js" defer></script>
 </body></html>
