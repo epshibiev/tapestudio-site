@@ -609,7 +609,32 @@ exports.handler = async function handler(event) {
       && crypto.timingSafeEqual(expected, supplied);
 
     if (!validToken) {
-      return jsonResponse(404, { ok: false, error: "Not found." }, origin);
+      const headerNames = Object.keys(headers || {}).map(name => name.toLowerCase());
+      const reason = expected.length < 32
+        ? "server-token-not-configured"
+        : supplied.length === 0
+          ? "test-header-not-forwarded"
+          : "test-token-mismatch";
+      console.warn("Storage self-test authorization rejected:", {
+        reason,
+        method,
+        path,
+        configured: expected.length >= 32,
+        receivedHeaderLength: supplied.length,
+        headerPresent: headerNames.includes("x-tapestudio-self-test")
+      });
+      return jsonResponse(404, {
+        ok: false,
+        error: "Not found.",
+        diagnostic: {
+          reason,
+          method,
+          path,
+          configured: expected.length >= 32,
+          receivedHeaderLength: supplied.length,
+          headerPresent: headerNames.includes("x-tapestudio-self-test")
+        }
+      }, origin);
     }
 
     try {
@@ -774,6 +799,14 @@ exports.handler = async function handler(event) {
       console.error("Admin lead update failed:", error && error.message || "unknown error");
       return jsonResponse(500, { ok: false, error: "Не удалось сохранить изменения." }, origin);
     }
+  }
+
+  if (path.includes("storage-self-test")) {
+    return jsonResponse(404, {
+      ok: false,
+      error: "Internal self-test route did not match.",
+      diagnostic: { method, path }
+    }, origin);
   }
 
   return jsonResponse(404, { ok: false, error: "Not found." }, origin);
