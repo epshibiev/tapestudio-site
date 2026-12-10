@@ -113,3 +113,16 @@
 - Runtime service account: `sa-tapestudio-runtime` — `ajenkuij4rdphenga9do`. It must receive `ydb.editor` on this YDB database only. Do not assign `ydb.editor` to runtime at the folder level.
 - Assigning database-level roles requires `ydb.admin` (or an equivalent administrative role) on the database. Keep this operation manual by the cloud owner; do not broaden deployer privileges merely to automate one binding.
 - A GitHub Actions attempt to assign the runtime binding with deployer permissions was correctly denied. The workflow was removed; it did not alter existing database permissions. The database and bucket creation workflows succeeded.
+
+
+
+## 13. Backend и HTTPS API (10 декабря 2026)
+- YDB-доступ runtime-аккаунта проверен GitHub Actions: у `sa-tapestudio-runtime` есть `ydb.editor` непосредственно на базе `tapestudio-leads`.
+- Создана Cloud Function `tapestudio-api`, function ID `d4eupn1r8p1m9ogk98fb`.
+- Успешно опубликована версия функции `d4ekf5a0oeug15i9ve8c`, runtime Node.js 22, архив после bundle — около 624 КБ.
+- Функция использует `MetadataAuthService` из YDB SDK; долговременные ключи в функцию не помещаются.
+- Реализованы `GET /health`, `POST /leads`, `OPTIONS`; таблица `leads` создаётся при первом запуске. Заявки валидируются на сервере и сохраняются в YDB параметризованным запросом.
+- Создан API Gateway `tapestudio-api`, ID `d5d7lbt2ivjq9m0mo5g7`, домен `d5d7lbt2ivjq9m0mo5g7.g4vq2kuy.apigw.yandexcloud.net`. Настроены маршруты `GET /health`, `POST /leads` и CORS preflight.
+- Gateway использует `sa-tapestudio-runtime` для авторизации вызова функции. На функции пока отсутствует прямое назначение `functions.functionInvoker` этому аккаунту; до назначения права end-to-end health check ожидаемо не проходит.
+- Для соблюдения минимальных привилегий не назначать `allUsers` и не делать саму Cloud Function публичной. Владелец облака должен один раз назначить `functions.functionInvoker` сервисному аккаунту `sa-tapestudio-runtime` непосредственно на функции `tapestudio-api`.
+- Публичная форма сайта по-прежнему отключена. До production необходимы закрытая админ-панель с серверной авторизацией, anti-spam/rate limiting, финальная политика персональных данных и согласие, процедура экспорта/удаления и end-to-end тесты.
