@@ -275,11 +275,16 @@ exports.backupHandler = async function backupHandler(event, context) {
   );
 
   return {
-    success: true,
-    mode: verificationMode ? "verification" : "production",
-    recordCount: records.length,
-    objectKey: objectKey.objectKey,
-    encryptedBytes: objectKey.encryptedBytes
+    statusCode: 200,
+    headers: { "Content-Type": "application/json" },
+    isBase64Encoded: false,
+    body: JSON.stringify({
+      success: true,
+      mode: verificationMode ? "verification" : "production",
+      recordCount: records.length,
+      objectKey: objectKey.objectKey,
+      encryptedBytes: objectKey.encryptedBytes
+    })
   };
 };
 
@@ -450,12 +455,17 @@ exports.restoreHandler = async function restoreHandler(event, context) {
     );
 
     return {
-      success: true,
-      objectKey,
-      restoredRecords: expected.length,
-      verifiedFieldsPerRecord: LEAD_COLUMNS.length,
-      syntheticWriteRead: true,
-      temporaryTableRemoved: true
+      statusCode: 200,
+      headers: { "Content-Type": "application/json" },
+      isBase64Encoded: false,
+      body: JSON.stringify({
+        success: true,
+        objectKey,
+        restoredRecords: expected.length,
+        verifiedFieldsPerRecord: LEAD_COLUMNS.length,
+        syntheticWriteRead: true,
+        temporaryTableRemoved: true
+      })
     };
   } finally {
     if (tableCreated) {
