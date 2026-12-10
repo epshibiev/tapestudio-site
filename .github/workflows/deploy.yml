@@ -71,6 +71,9 @@ jobs:
           js=Path("app.js").read_text(encoding="utf-8")
           admin_js=Path("admin.js").read_text(encoding="utf-8")
           assert 'href="https://t.me/pshibiev_el"' in html, "Telegram contact link missing"
+          assert 'href="https://vk.ru/eldarpshibiev"' in html, "VK contact link missing"
+          assert 'href="https://wa.me/79917518435?text=' in html, "WhatsApp deep link missing"
+          assert html.count("79917518435") == 1, "WhatsApp number must not be visible as page text"
           assert 'href="mailto:epshibiev24@gmail.com' in html, "Work email link missing"
           assert 'id="leadForm"' not in html, "Public lead form must stay removed"
           assert "privacy.html" not in html and "consent.html" not in html, "Draft legal pages must not be linked publicly"

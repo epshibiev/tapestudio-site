@@ -61,6 +61,9 @@ jobs:
           html = Path("index.html").read_text(encoding="utf-8")
           app = Path("app.js").read_text(encoding="utf-8")
           assert "https://t.me/pshibiev_el" in html, "Telegram contact link is missing."
+          assert "https://vk.ru/eldarpshibiev" in html, "VK contact link is missing."
+          assert "https://wa.me/79917518435?text=" in html, "WhatsApp deep link is missing."
+          assert html.count("79917518435") == 1, "WhatsApp phone must appear only in the hidden link target, not as visible text."
           assert "mailto:epshibiev24@gmail.com" in html, "Email contact link is missing."
           assert "leadForm" not in html and "consent.html" not in html and "privacy.html" not in html
           assert "API_BASE" not in app and "fetch(" not in app

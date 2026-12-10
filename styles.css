@@ -208,6 +208,7 @@
 }
 .request-contact-actions{
   display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
   gap:12px;
   margin-top:4px;
 }
@@ -255,6 +256,7 @@
 }
 @media(max-width:680px){
   .request-contact-card{padding:24px 20px;gap:17px}
+  .request-contact-actions{grid-template-columns:1fr}
   .request-section{grid-template-columns:1fr}
   .request-aside{margin-top:30px}
 }
