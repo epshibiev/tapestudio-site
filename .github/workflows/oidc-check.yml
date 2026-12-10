@@ -55,8 +55,16 @@ jobs:
             fail("GitHub did not return an OIDC token.");
           }
 
-          // Mask the credential in case a downstream runtime accidentally echoes it.
+          // Mask the credential and log only non-secret identity claims for diagnosis.
           console.log(`::add-mask::${subjectToken}`);
+          const jwtClaims = JSON.parse(Buffer.from(subjectToken.split(".")[1], "base64url").toString("utf8"));
+          console.log("OIDC identity claims:", JSON.stringify({
+            issuer: jwtClaims.iss,
+            audience: jwtClaims.aud,
+            subject: jwtClaims.sub,
+            repository: jwtClaims.repository,
+            ref: jwtClaims.ref
+          }));
 
           const exchangeBody = new URLSearchParams({
             grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
