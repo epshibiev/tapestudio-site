@@ -45,9 +45,19 @@
 | `sa-tapestudio-restore` | Тот же секрет Lockbox | `lockbox.payloadViewer` | Расшифровка архива |
 | `sa-tapestudio-backup-trigger` | Функция `tapestudio-backup` | `functions.functionInvoker` | Только вызов ежедневной backup-функции |
 
-**Отдельно разрешить использование этих трёх аккаунтов deployment identity** `aje3njra495oeq13rr02`: назначить ей `iam.serviceAccounts.user` на каждый из трёх аккаунтов. Это требуется, чтобы deployment смог прикрепить нужный аккаунт к версии Cloud Function или Timer Trigger. Не назначайте deployment identity права на чтение содержимого Lockbox.
+**Отдельно разрешить deployment identity** `aje3njra495oeq13rr02` использовать три runtime-аккаунта: назначить ей `iam.serviceAccounts.user` на каждый из трёх аккаунтов. Это требуется, чтобы deployment смог прикрепить нужный аккаунт к версии Cloud Function или Timer Trigger.
+
+**Дополнительно назначить deployment identity** `functions.functionInvoker` на обе функции `tapestudio-backup` и `tapestudio-backup-restore` после их создания. Workflow развёртывания выполняет только синтетический smoke-test через HTTPS под deployment identity; сами функции продолжают работать от имени отдельных backup/restore service accounts. Это не даёт deployment identity доступа к YDB, Object Storage или Lockbox payload.
+
+Не назначайте deployment identity права на чтение содержимого Lockbox.
 
 Нужные роли и области их назначения описаны в документации Yandex: [IAM](https://yandex.cloud/ru/docs/iam/security/), [Cloud Functions](https://yandex.cloud/ru/docs/functions/security/), [Object Storage](https://yandex.cloud/ru/docs/storage/security/), [Lockbox](https://yandex.cloud/ru/docs/lockbox/security/). Роль `storage.uploader` включает права чтения, но не удаление и не настройку бакета; `lockbox.payloadViewer` открывает содержимое конкретного секрета. 
+
+
+
+Порядок назначения function invoker:
+- `sa-tapestudio-backup-trigger` → `functions.functionInvoker` только на `tapestudio-backup` (Timer).
+- `aje3njra495oeq13rr02` → `functions.functionInvoker` на `tapestudio-backup` и `tapestudio-backup-restore` (только синтетическая проверка после деплоя).
 
 ## 4. Создать ключ в Yandex Lockbox
 
