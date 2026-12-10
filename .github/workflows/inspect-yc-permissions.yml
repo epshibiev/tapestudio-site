@@ -1,6 +1,10 @@
 name: TapeStudio — inspect Yandex Cloud permissions
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/inspect-yc-permissions.yml"
   workflow_dispatch:
 
 permissions:
