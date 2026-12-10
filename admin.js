@@ -11,6 +11,11 @@ const STATUS_LABELS = {
 
 let sessionToken = "";
 let allLeads = [];
+let nextCursor = "";
+let latestStats = null;
+let activeLoadId = 0;
+let loadingMore = false;
+let searchTimer = null;
 
 const loginView = document.querySelector("#loginView");
 const dashboardView = document.querySelector("#dashboardView");
@@ -22,6 +27,8 @@ const loginButton = document.querySelector("#loginButton");
 const leadList = document.querySelector("#leadList");
 const searchInput = document.querySelector("#searchInput");
 const statusFilter = document.querySelector("#statusFilter");
+const channelFilter = document.querySelector("#channelFilter");
+const loadMoreButton = document.querySelector("#loadMoreButton");
 
 function setMessage(element, message, isError = false) {
   element.textContent = message || "";
@@ -122,6 +129,18 @@ function createLeadCard(lead) {
     createText("span", "admin-contact-channel", lead.channel || "Контакт"),
     createText("strong", "admin-contact-value", lead.contact || "—")
   );
+  const contactHref = getContactHref(lead);
+  if (contactHref) {
+    const contactLink = document.createElement("a");
+    contactLink.className = "admin-contact-link";
+    contactLink.href = contactHref;
+    if (/^https?:/.test(contactHref)) {
+      contactLink.target = "_blank";
+      contactLink.rel = "noopener noreferrer";
+    }
+    contactLink.textContent = "Связаться";
+    contact.append(contactLink);
+  }
   side.append(contact);
   const toggle = createText("button", "admin-details-toggle", "Открыть заявку ↗");
   toggle.type = "button";
@@ -220,12 +239,19 @@ function createLeadCard(lead) {
   return card;
 }
 
-function renderStats() {
-  document.querySelector("#statAll").textContent = String(allLeads.length);
-  document.querySelector("#statNew").textContent = String(allLeads.filter(x => x.status === "new").length);
-  document.querySelector("#statProgress").textContent = String(allLeads.filter(x => x.status === "in_progress").length);
-  document.querySelector("#statWaiting").textContent = String(allLeads.filter(x => x.status === "waiting").length);
-  document.querySelector("#statDone").textContent = String(allLeads.filter(x => x.status === "done").length);
+function renderStats(stats = latestStats) {
+  const counts = stats || {
+    total: allLeads.length,
+    new: allLeads.filter(x => x.status === "new").length,
+    in_progress: allLeads.filter(x => x.status === "in_progress").length,
+    waiting: allLeads.filter(x => x.status === "waiting").length,
+    done: allLeads.filter(x => x.status === "done").length
+  };
+  document.querySelector("#statAll").textContent = String(counts.total ?? allLeads.length);
+  document.querySelector("#statNew").textContent = String(counts.new ?? 0);
+  document.querySelector("#statProgress").textContent = String(counts.in_progress ?? 0);
+  document.querySelector("#statWaiting").textContent = String(counts.waiting ?? 0);
+  document.querySelector("#statDone").textContent = String(counts.done ?? 0);
 }
 
 function renderLeads() {
@@ -233,8 +259,10 @@ function renderLeads() {
   const status = statusFilter.value;
   const filtered = allLeads.filter(lead => {
     if (status && lead.status !== status) return false;
+    const channel = channelFilter.value;
+    if (channel && lead.channel !== channel) return false;
     const haystack = [
-      lead.name, lead.businessName, lead.contact, lead.service, lead.message
+      lead.name, lead.businessName, lead.contact, lead.service, lead.message, lead.channel
     ].join(" ").toLocaleLowerCase("ru-RU");
     return !search || haystack.includes(search);
   });
@@ -247,20 +275,76 @@ function renderLeads() {
   for (const lead of filtered) leadList.append(createLeadCard(lead));
 }
 
-async function loadLeads() {
-  setMessage(dashboardMessage, "Обновляем список заявок…");
+async function loadLeads({ append = false } = {}) {
+  if (append && (!nextCursor || loadingMore)) return;
+
+  if (!append) {
+    activeLoadId += 1;
+    nextCursor = "";
+  }
+  const loadId = activeLoadId;
+  const cursor = append ? nextCursor : "";
+  const params = new URLSearchParams();
+  if (statusFilter.value) params.set("status", statusFilter.value);
+  if (channelFilter.value) params.set("channel", channelFilter.value);
+  if (searchInput.value.trim()) params.set("q", searchInput.value.trim().slice(0, 120));
+  if (cursor) params.set("cursor", cursor);
+
+  if (append) {
+    loadingMore = true;
+    loadMoreButton.disabled = true;
+    loadMoreButton.textContent = "Загружаем…";
+  } else {
+    setMessage(dashboardMessage, "Загружаем заявки…");
+    loadMoreButton.hidden = true;
+    loadMoreButton.disabled = true;
+  }
+
   try {
-    const result = await api("/admin/leads");
-    allLeads = Array.isArray(result.leads) ? result.leads : [];
-    renderStats();
+    const suffix = params.toString();
+    const result = await api("/admin/leads" + (suffix ? "?" + suffix : ""));
+    if (loadId !== activeLoadId) return;
+
+    const incoming = Array.isArray(result.leads) ? result.leads : [];
+    if (append) {
+      const knownIds = new Set(allLeads.map(lead => lead.id));
+      allLeads = allLeads.concat(incoming.filter(lead => !knownIds.has(lead.id)));
+    } else {
+      allLeads = incoming;
+    }
+
+    latestStats = result.stats && typeof result.stats === "object" ? result.stats : null;
+    nextCursor = typeof result.next_cursor === "string" ? result.next_cursor : "";
+    renderStats(latestStats);
     renderLeads();
-    setMessage(dashboardMessage, `Обновлено: ${new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" }).format(new Date())}. Показано не более 100 последних заявок.`);
+
+    loadMoreButton.hidden = !nextCursor;
+    loadMoreButton.disabled = false;
+    loadMoreButton.textContent = "Загрузить ещё заявки ↓";
+    const shown = allLeads.length;
+    const total = latestStats?.total;
+    setMessage(
+      dashboardMessage,
+      total == null
+        ? `Показано ${shown} заявок. Список обновлён.`
+        : `Показано ${shown} из ${total} заявок. Список обновлён.`
+    );
   } catch (error) {
     if (error.status === 401) {
-      showLogin("Сессия завершилась. Войдите снова.");
+      showLogin("Сессия истекла. Войдите снова.");
       return;
     }
     setMessage(dashboardMessage, error.message, true);
+    loadMoreButton.hidden = !nextCursor;
+    loadMoreButton.textContent = "Повторить загрузку ↓";
+  } finally {
+    if (append) {
+      loadingMore = false;
+      loadMoreButton.disabled = false;
+      if (nextCursor) loadMoreButton.textContent = "Загрузить ещё заявки ↓";
+    } else {
+      loadMoreButton.disabled = false;
+    }
   }
 }
 
@@ -301,8 +385,35 @@ logoutButton.addEventListener("click", async () => {
   showLogin("Вы вышли из административной панели.");
 });
 
-document.querySelector("#refreshButton").addEventListener("click", loadLeads);
-searchInput.addEventListener("input", renderLeads);
-statusFilter.addEventListener("change", renderLeads);
+document.querySelector("#refreshButton").addEventListener("click", () => loadLeads());
+loadMoreButton.addEventListener("click", () => loadLeads({ append: true }));
+
+searchInput.addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadLeads(), 250);
+});
+statusFilter.addEventListener("change", () => loadLeads());
+channelFilter.addEventListener("change", () => loadLeads());
+
+function getContactHref(lead) {
+  const contactValue = String(lead.contact || "").trim();
+  if (!contactValue) return "";
+  if (lead.channel === "Телефон") {
+    const digits = contactValue.replace(/[^+0-9]/g, "");
+    return digits.length >= 7 ? "tel:" + digits : "";
+  }
+  if (lead.channel === "Email") {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactValue) ? "mailto:" + contactValue : "";
+  }
+  if (lead.channel === "WhatsApp") {
+    const digits = contactValue.replace(/\D/g, "");
+    return digits.length >= 8 ? "https://wa.me/" + digits : "";
+  }
+  if (lead.channel === "Telegram") {
+    const handle = contactValue.replace(/^@/, "");
+    return /^[a-zA-Z0-9_]{5,32}$/.test(handle) ? "https://t.me/" + handle : "";
+  }
+  return "";
+}
 
 // No token is persisted. Reloading the page always requires a fresh login.
