@@ -70,20 +70,21 @@ jobs:
 
           await getText(base + "/admin.html", "admin.html", body =>
             body.includes("PRIVATE WORKSPACE")
-            && body.includes("styles.css?v=20261210-crm-export-v1")
-            && body.includes("admin.js?v=20261210-crm-pagination-v3")
+            && body.includes("styles.css?v=20261210-crm-delete-v1")
+            && body.includes("admin.js?v=20261210-crm-delete-v1")
             && body.includes('id="channelFilter"')
             && body.includes('id="loadMoreButton"')
             && body.includes('id="exportButton"')
+            && body.includes("Content-Security-Policy")
           );
 
-          await getText(base + "/styles.css?v=20261210-crm-export-v1", "admin stylesheet", body =>
+          await getText(base + "/styles.css?v=20261210-crm-delete-v1", "admin stylesheet", body =>
             body.includes("[hidden]")
             && body.includes("display: none !important")
             && body.includes(".honeypot")
           );
 
-          await getText(base + "/admin.js?v=20261210-crm-pagination-v3", "admin JavaScript", body =>
+          await getText(base + "/admin.js?v=20261210-crm-delete-v1", "admin JavaScript", body =>
             body.includes("loginView.hidden = true;")
             && body.includes("dashboardView.hidden = false;")
             && body.includes('loginView.setAttribute("aria-hidden", "true")')
@@ -97,7 +98,7 @@ jobs:
 
           await getText(base + "/", "index.html", body =>
             body.includes("app.js?v=20261210-api-prep-v2")
-            && body.includes("styles.css?v=20261210-crm-export-v1")
+            && body.includes("styles.css?v=20261210-crm-delete-v1")
             && body.includes('name="website"')
           );
 
@@ -365,6 +366,17 @@ jobs:
           }
           console.log("PASS: administrative lead list rejects requests without a session.");
 
+          const deleteResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/admin/leads/00000000-0000-4000-8000-000000000000`, {
+            method: "DELETE",
+            headers: { Origin: "https://epshibiev.github.io" },
+            signal: AbortSignal.timeout(15000)
+          });
+          const deletePayload = await deleteResponse.json().catch(() => ({}));
+          if (deleteResponse.status !== 401 || deletePayload.ok !== false) {
+            fail(`Unauthenticated lead deletion should return HTTP 401; got HTTP ${deleteResponse.status}.`);
+          }
+          console.log("PASS: destructive lead endpoint rejects requests without a valid admin session.");
+
           const leadResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/leads`, {
             method: "POST",
             headers: {
@@ -414,22 +426,25 @@ jobs:
             "https://epshibiev.github.io/tapestudio-site/admin.html",
             "admin.html",
             body => body.includes("PRIVATE WORKSPACE")
-              && body.includes("admin.js?v=20261210-crm-pagination-v3")
-              && body.includes("styles.css?v=20261210-crm-export-v1")
+              && body.includes("admin.js?v=20261210-crm-delete-v1")
+              && body.includes("styles.css?v=20261210-crm-delete-v1")
           );
           const adminCss = await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/styles.css?v=20261210-crm-export-v1",
+            "https://epshibiev.github.io/tapestudio-site/styles.css?v=20261210-crm-delete-v1",
             "admin CSS",
-            body => body.includes("[hidden]") && body.includes("display: none !important")
+            body => body.includes("[hidden]") && body.includes("display: none !important") && body.includes(".admin-delete-button")
           );
           console.log("PASS: published admin stylesheet enforces [hidden] display:none.");
 
           const adminJs = await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-crm-pagination-v3",
+            "https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-crm-delete-v1",
             "admin JavaScript",
             body => body.includes("loginView.hidden = true;")
               && body.includes("dashboardView.hidden = false;")
               && body.includes('loginView.setAttribute("aria-hidden", "true")')
+              && body.includes('method: "DELETE"')
+              && body.includes("window.confirm")
+              && body.includes("exportAllLeads")
           );
           console.log("PASS: published admin JavaScript switches from login to dashboard after authentication.");
 
@@ -437,7 +452,7 @@ jobs:
             "https://epshibiev.github.io/tapestudio-site/",
             "public site",
             body => body.includes("app.js?v=20261210-api-prep-v2")
-              && body.includes("styles.css?v=20261210-crm-export-v1")
+              && body.includes("styles.css?v=20261210-crm-delete-v1")
               && body.includes('name="website"')
           );
           await getPublishedText(
