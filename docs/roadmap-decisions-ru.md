@@ -90,10 +90,18 @@
 - Проверенный OIDC обмен: GitHub Actions получил временный IAM-токен Yandex Cloud; токен и ключи не сохраняются в репозитории и не печатаются в логах.
 - Фактический GitHub subject для main: `repo:epshibiev@319882955/tapestudio-site@1491085172:ref:refs/heads/main`. При создании новой федеративной привязки использовать именно фактический subject из OIDC claims, а не старый синтаксис без immutable IDs.
 - `sa-tapestudio-deploy` — только для CI/CD, не для выполнения приложения.
-- `functions.editor` нужен для управления Cloud Functions. Для создания/управления API Gateway отдельно требуется `api-gateway.editor`; роль `functions.editor` её не заменяет. Это уточнение подтверждено официальным примером CI/CD Yandex Cloud.
+- `functions.editor` позволяет управлять Cloud Functions и API Gateway. Отдельная роль `api-gateway.editor` для этого deployer не требуется и является дублирующей; её можно убрать после проверки остальных прав.
 - Для создания и управления YDB базой/схемой deployer потребуется `ydb.editor` в отдельном каталоге TapeStudio.
-- `storage.editor` позволяет создавать бакеты и загружать объекты, но не разрешает создавать публично доступные бакеты или менять ACL/access policies. Чтобы не выдавать deployer `storage.admin`, план: создать бакет приватным через автоматизацию, а владелец один раз вручную включит публичное чтение объектов (без публичного листинга и чтения конфигурации) и static website hosting; дальнейшие загрузки выполнять CI с `storage.editor`.
+- `storage.editor` позволяет создавать бакеты и загружать объекты, но не разрешает управлять ACL и создавать публично доступные бакеты. Для минимальных прав создаём бакет приватным; затем владелец один раз вручную настраивает публичное чтение объектов (без публичного листинга и чтения конфигурации) и static website hosting. CI продолжает загрузки с `storage.editor`.
 - Runtime-аккаунту выдать `ydb.editor` на конкретную базу после её создания, а не на весь каталог. Назначение роли на базу выполняет владелец вручную либо отдельный субъект с соответствующим административным правом.
 - Для создания бакета и управления объектами/static website hosting deployer потребуется `storage.editor` в отдельном каталоге TapeStudio. Не выдавать примитивный `editor` на облако.
 - В дальнейшем создать отдельный `sa-tapestudio-runtime` для выполнения Cloud Functions. Дать ему доступ только к конкретной YDB базе через роль на уровне базы; не смешивать runtime credentials с deployment credentials. Deployer получит `iam.serviceAccounts.user` на runtime SA, если это потребуется при создании/обновлении функции с указанным runtime account.
 - После проверки ролей в каталоге TapeStudio убрать старую роль `functions.editor` с `sa-tapestudio-deploy` в каталоге `default`, чтобы не оставлять доступ к старым проектам.
+
+
+## 11. Каталог и текущие идентификаторы
+- Каталог production: `tapestudio-site`, folder ID `b1g8s1i4ajvij4epi06n`.
+- Deploy service account ID: `aje3njra495oeq13rr02`.
+- Runtime service account ID: `ajenkuij4rdphenga9do`.
+- Подтверждённое назначение: deployer — `functions.editor`, `ydb.editor`, `storage.editor`; `api-gateway.editor` добавлена дополнительно, но дублирует управление API Gateway, которое уже включено в `functions.editor`.
+- На runtime service account deployer назначена роль `iam.serviceAccounts.user`.
