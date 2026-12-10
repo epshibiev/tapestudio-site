@@ -664,7 +664,9 @@ exports.handler = async function handler(event) {
           path,
           configured: expected.length >= 32,
           receivedHeaderLength: supplied.length,
-          headerPresent: headerNames.includes("x-tapestudio-self-test")
+          headerPresent: headerNames.includes("x-tapestudio-self-test"),
+          expectedFingerprint: expected.length ? crypto.createHash("sha256").update(expected).digest("hex").slice(0, 16) : "",
+          receivedFingerprint: supplied.length ? crypto.createHash("sha256").update(supplied).digest("hex").slice(0, 16) : ""
         }
       }, origin);
     }
