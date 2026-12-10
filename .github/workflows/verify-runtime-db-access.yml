@@ -69,7 +69,9 @@ jobs:
           await getText(base + "/admin.html", "admin.html", body =>
             body.includes("PRIVATE WORKSPACE")
             && body.includes("styles.css?v=20261210-api-prep")
-            && body.includes("admin.js?v=20261210-admin-view-fix")
+            && body.includes("admin.js?v=20261210-crm-pagination-v2")
+            && body.includes('id="channelFilter"')
+            && body.includes('id="loadMoreButton"')
           );
 
           await getText(base + "/styles.css?v=20261210-api-prep", "admin stylesheet", body =>
@@ -78,10 +80,13 @@ jobs:
             && body.includes(".honeypot")
           );
 
-          await getText(base + "/admin.js?v=20261210-admin-view-fix", "admin JavaScript", body =>
+          await getText(base + "/admin.js?v=20261210-crm-pagination-v2", "admin JavaScript", body =>
             body.includes("loginView.hidden = true;")
             && body.includes("dashboardView.hidden = false;")
             && body.includes('loginView.setAttribute("aria-hidden", "true")')
+            && body.includes('params.set("cursor", cursor)')
+            && body.includes('result.next_cursor')
+            && body.includes('channelFilter.value')
           );
 
           await getText(base + "/", "index.html", body =>
@@ -403,7 +408,7 @@ jobs:
             "https://epshibiev.github.io/tapestudio-site/admin.html",
             "admin.html",
             body => body.includes("PRIVATE WORKSPACE")
-              && body.includes("admin.js?v=20261210-admin-view-fix")
+              && body.includes("admin.js?v=20261210-crm-pagination-v2")
               && body.includes("styles.css?v=20261210-api-prep")
           );
           const adminCss = await getPublishedText(
@@ -414,7 +419,7 @@ jobs:
           console.log("PASS: published admin stylesheet enforces [hidden] display:none.");
 
           const adminJs = await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-admin-view-fix",
+            "https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-crm-pagination-v2",
             "admin JavaScript",
             body => body.includes("loginView.hidden = true;")
               && body.includes("dashboardView.hidden = false;")
