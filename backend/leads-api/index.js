@@ -872,7 +872,7 @@ async function runStorageRoundTripTest() {
       path: "/admin/leads/" + id,
       headers: {
         Authorization: "Bearer " + sessionToken,
-        Origin: "https://epshibiev.github.io"
+        Origin: "https://tapestudio-site-web-1491085172.website.yandexcloud.net"
       }
     });
     const deletePayload = JSON.parse(deleteResponse.body || "{}");
