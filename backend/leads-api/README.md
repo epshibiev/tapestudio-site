@@ -24,3 +24,10 @@ The table is created on first successful invocation if it does not exist. All su
 
 - The main website form remains disabled until the final privacy policy, operator details, consent wording, anti-spam protection, admin authentication, and retention/export process have been reviewed.
 - This function currently provides intake and health routes only. It is not yet a complete production lead-management system.
+
+
+## Administrator password configuration
+
+Set the repository Actions secret `TAPESTUDIO_ADMIN_PASSWORD_HASH` to the output of the hidden-input password hash generator. The deployment workflow passes this value to the function as `ADMIN_PASSWORD_HASH` only when the secret is present. Never commit the password or hash to source control.
+
+After changing the secret, rerun the **TapeStudio — deploy leads API** workflow (or push a change under `backend/leads-api/`) to publish a function version with the updated environment.
