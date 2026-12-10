@@ -275,12 +275,32 @@ jobs:
           openapi.paths["/admin/leads"] = {
             get: {
               operationId: "adminListLeads",
-              parameters: [{
-                name: "status",
-                in: "query",
-                required: false,
-                schema: { type: "string", enum: ["new", "in_progress", "waiting", "done", "archived"] }
-              }],
+              parameters: [
+                {
+                  name: "status",
+                  in: "query",
+                  required: false,
+                  schema: { type: "string", enum: ["new", "in_progress", "waiting", "done", "archived"] }
+                },
+                {
+                  name: "channel",
+                  in: "query",
+                  required: false,
+                  schema: { type: "string", enum: ["WhatsApp", "Telegram", "Телефон", "Email"] }
+                },
+                {
+                  name: "q",
+                  in: "query",
+                  required: false,
+                  schema: { type: "string", maxLength: 120 }
+                },
+                {
+                  name: "cursor",
+                  in: "query",
+                  required: false,
+                  schema: { type: "string", maxLength: 2048 }
+                }
+              ],
               responses: {
                 "200": { description: "Latest lead records." },
                 "401": { description: "Login required." },
