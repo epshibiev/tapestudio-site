@@ -439,47 +439,37 @@ jobs:
             fail(label + ": latest version was not published after retries (" + last + ").");
           }
 
-          await getPublishedText(
-            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/admin.html",
-            "admin.html",
-            body => body.includes("PRIVATE WORKSPACE")
-              && body.includes("admin.js?v=20261210-crm-delete-v2")
-              && body.includes("styles.css?v=20261210-crm-delete-v1")
-          );
-          const adminCss = await getPublishedText(
-            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/styles.css?v=20261210-crm-delete-v1",
-            "admin CSS",
-            body => body.includes("[hidden]") && body.includes("display: none !important") && body.includes(".admin-delete-button")
-          );
-          console.log("PASS: published admin stylesheet enforces [hidden] display:none.");
-
-          const adminJs = await getPublishedText(
-            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/admin.js?v=20261210-crm-delete-v2",
-            "admin JavaScript",
-            body => body.includes("loginView.hidden = true;")
-              && body.includes("dashboardView.hidden = false;")
-              && body.includes('loginView.setAttribute("aria-hidden", "true")')
-              && body.includes('method: "DELETE"')
-              && body.includes("window.confirm")
-              && body.includes("exportAllLeads")
-          );
-          console.log("PASS: published admin JavaScript switches from login to dashboard after authentication.");
-
-          await getPublishedText(
+          const publicHtml = await getPublishedText(
             "https://tapestudio-site-web-1491085172.website.yandexcloud.net/",
             "public site",
-            body => body.includes("app.js?v=20261210-api-prep-v2")
-              && body.includes("styles.css?v=20261210-crm-delete-v1")
-              && body.includes('name="website"')
+            body => body.includes("app.js?v=20261210-direct-contact-v1")
+              && body.includes("styles.css?v=20261210-four-contact-v1")
+              && body.includes('href="https://t.me/pshibiev_el"')
+              && body.includes('href="https://vk.ru/eldarpshibiev"')
+              && body.includes('href="https://wa.me/79917518435?text=')
+              && body.includes('href="mailto:epshibiev24@gmail.com')
+              && !body.includes('id="leadForm"')
           );
+          if ((publicHtml.match(/79917518435/g) || []).length !== 1) {
+            fail("WhatsApp number must exist only in the link target and must not be shown as visible contact text.");
+          }
+          console.log("PASS: public page has Telegram, VK, WhatsApp and email links; WhatsApp phone is not displayed as page text.");
+
           await getPublishedText(
-            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/app.js?v=20261210-api-prep-v2",
+            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/app.js?v=20261210-direct-contact-v1",
             "public JavaScript",
-            body => body.includes("LEADS_INTAKE_ENABLED = false")
-              && body.includes('fetch(API_BASE + "/leads",')
-              && body.includes("данные не отправлены")
+            body => !body.includes("API_BASE") && !body.includes("fetch(") && !body.includes("leadForm")
           );
-          console.log("PASS: public form is prepared for the API but client-side submission is still disabled.");
-          console.log("PASS: private admin page, public page and current static assets are published.");
+          console.log("PASS: public JavaScript does not submit forms or call the CRM API.");
+
+          await getPublishedText(
+            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/styles.css?v=20261210-four-contact-v1",
+            "public stylesheet",
+            body => body.includes(".request-contact-actions")
+              && body.includes(".contact-button-secondary")
+              && body.includes("grid-template-columns:repeat(2,minmax(0,1fr))")
+          );
+          console.log("PASS: public stylesheet includes responsive direct-contact buttons.");
+          console.log("PASS: public static site and current contact assets are published; no public admin or lead intake flow.");
 
           NODE
