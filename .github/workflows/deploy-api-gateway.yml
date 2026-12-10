@@ -169,6 +169,7 @@ jobs:
                     "201": { description: "Lead accepted." },
                     "400": { description: "Validation error." },
                     "413": { description: "Request too large." },
+                    "429": { description: "Too many submissions from this network." },
                     "500": { description: "Internal error." }
                   },
                   "x-yc-apigateway-integration": {
