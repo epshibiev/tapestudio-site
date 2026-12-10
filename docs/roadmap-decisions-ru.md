@@ -119,10 +119,21 @@
 ## 13. Backend и HTTPS API (10 декабря 2026)
 - YDB-доступ runtime-аккаунта проверен GitHub Actions: у `sa-tapestudio-runtime` есть `ydb.editor` непосредственно на базе `tapestudio-leads`.
 - Создана Cloud Function `tapestudio-api`, function ID `d4eupn1r8p1m9ogk98fb`.
-- Успешно опубликована версия функции `d4ekf5a0oeug15i9ve8c`, runtime Node.js 22, архив после bundle — около 624 КБ.
+- Текущая успешно опубликованная версия функции: `d4eqjcsq61dgdanki0rl`, runtime Node.js 22, архив после bundle — около 626 КБ.
 - Функция использует `MetadataAuthService` из YDB SDK; долговременные ключи в функцию не помещаются.
-- Реализованы `GET /health`, `POST /leads`, `OPTIONS`; таблица `leads` создаётся при первом запуске. Заявки валидируются на сервере и сохраняются в YDB параметризованным запросом.
-- Создан API Gateway `tapestudio-api`, ID `d5d7lbt2ivjq9m0mo5g7`, домен `d5d7lbt2ivjq9m0mo5g7.g4vq2kuy.apigw.yandexcloud.net`. Настроены маршруты `GET /health`, `POST /leads` и CORS preflight.
-- Gateway использует `sa-tapestudio-runtime` для авторизации вызова функции. На функции пока отсутствует прямое назначение `functions.functionInvoker` этому аккаунту; до назначения права end-to-end health check ожидаемо не проходит.
-- Для соблюдения минимальных привилегий не назначать `allUsers` и не делать саму Cloud Function публичной. Владелец облака должен один раз назначить `functions.functionInvoker` сервисному аккаунту `sa-tapestudio-runtime` непосредственно на функции `tapestudio-api`.
-- Публичная форма сайта по-прежнему отключена. До production необходимы закрытая админ-панель с серверной авторизацией, anti-spam/rate limiting, финальная политика персональных данных и согласие, процедура экспорта/удаления и end-to-end тесты.
+- Создаются таблицы `leads` и `admin_sessions`; health endpoint проверен реальным HTTPS-запросом и возвращает `database: connected`.
+- API Gateway `tapestudio-api`: ID `d5d7lbt2ivjq9m0mo5g7`, домен `d5d7lbt2ivjq9m0mo5g7.g4vq2kuy.apigw.yandexcloud.net`. Спецификация успешно обновлена; маршруты включают `GET /health`, `POST /leads`, CORS preflight, а также административные маршруты.
+- На Cloud Function назначена роль `functions.functionInvoker` только сервисному аккаунту `sa-tapestudio-runtime`. Прямой вызов функции для всех пользователей не включён; `allUsers` не назначался.
+- Проверены GitHub Actions: YDB runtime role, function invoker, HTTPS health, закрытый вход администратора при отсутствии пароля, отключённый публичный приём заявок и опубликованная страница `/admin.html` — все проверки прошли.
+- Публичный приём заявок принудительно выключен флагом `PUBLIC_LEADS_ENABLED=false`. Включать его до проверки политики персональных данных, текста согласия, антиспама и retention/export нельзя.
+
+## 14. Административная панель и текущие ограничения (10 декабря 2026)
+- Созданы `admin.html` и `admin.js`; страница: https://epshibiev.github.io/tapestudio-site/admin.html.
+- Реализован закрытый интерфейс: вход, список до 100 последних обращений, поиск, фильтр статусов, просмотр контактов, изменение статуса и внутренних заметок, выход.
+- Серверные маршруты: `POST /admin/login`, `GET /admin/session`, `POST /admin/logout`, `GET /admin/leads`, `PATCH /admin/leads/{id}`.
+- Сессии хранятся на сервере в YDB в виде хеша токена, срок жизни — 12 часов. Сам токен не сохраняется в `localStorage`; он находится в памяти вкладки.
+- Пароль администратора задаётся только через GitHub Actions secret `TAPESTUDIO_ADMIN_PASSWORD_HASH`. Формат — `scrypt:<salt-hex>:<hash-hex>`; генератор находится в `backend/leads-api/generate-admin-password-hash.js`. Секрет пока не настроен, поэтому `POST /admin/login` намеренно возвращает HTTP 503; панель недоступна для входа до установки секрета.
+- После добавления секрета требуется повторно развернуть Cloud Function, чтобы передать хеш в её окружение. Сам пароль и хеш нельзя помещать в исходный код или отправлять в переписку.
+- Ограничение входа по IP сейчас локальное для экземпляра функции (10 попыток за 10 минут); это базовая защита MVP, не глобальный распределённый rate limiter.
+- Страница политики `privacy.html` остаётся черновиком с незаполненными сведениями об операторе. Не включать реальный сбор заявок до юридической проверки политики и согласия, настройки полноценного anti-spam/rate limiting, экспорта/удаления и проверки срока хранения.
+- До production остаются: установка секрета администратора и проверка входа; тестирование админских запросов с действующей сессией; проверка и усиление anti-spam и rate limiting; финализация 152-ФЗ/персональных данных и согласия; backup/export/retention; публикация production frontend в Object Storage и подключение домена/HTTPS; финальная мобильная и security-проверка.
