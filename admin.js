@@ -400,8 +400,8 @@ channelFilter.addEventListener("change", () => loadLeads());
 function csvCell(value) {
   let text = value == null ? "" : String(value);
   // Prevent spreadsheet formula injection from untrusted customer-entered fields.
-  if (/^[\\u0000-\\u0020]*[=+@-]/.test(text)) text = "'" + text;
-  return '"' + text.replace(/"/g, '""').replace(/\\r\\n?/g, "\\n") + '"';
+  if (/^[\u0000-\u0020]*[=+@-]/.test(text)) text = "'" + text;
+  return '"' + text.replace(/"/g, '""').replace(/\r\n?/g, "\n") + '"';
 }
 
 function createLeadsCsv(leads) {
@@ -428,7 +428,7 @@ function createLeadsCsv(leads) {
       return csvCell(lead[key]);
     }).join(";"))
   ];
-  return "\\uFEFF" + rows.join("\\r\\n");
+  return "\uFEFF" + rows.join("\r\n");
 }
 
 async function exportAllLeads() {
@@ -483,7 +483,7 @@ async function exportAllLeads() {
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-    URL.revokeObjectURL(objectUrl);
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 
     setMessage(dashboardMessage, "Экспорт готов: " + exported.length + " заявок. Файл сохранён на устройстве.");
   } catch (error) {
