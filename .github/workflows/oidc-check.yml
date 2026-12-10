@@ -1,0 +1,89 @@
+name: TapeStudio — Yandex Cloud OIDC check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/oidc-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify-oidc:
+    name: Verify GitHub to Yandex Cloud token exchange
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Exchange GitHub OIDC token without printing credentials
+        env:
+          YC_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+          YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+        run: |
+          node --input-type=module <<'NODE'
+          const fail = (message) => {
+            console.error(message);
+            process.exit(1);
+          };
+
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          const serviceAccountId = process.env.YC_SERVICE_ACCOUNT_ID;
+          const githubAudience = process.env.YC_GITHUB_AUDIENCE;
+
+          if (!requestUrl || !requestToken || !serviceAccountId || !githubAudience) {
+            fail("Required GitHub OIDC environment is missing.");
+          }
+
+          const oidcUrl = new URL(requestUrl);
+          oidcUrl.searchParams.set("audience", githubAudience);
+
+          const oidcResponse = await fetch(oidcUrl, {
+            headers: { Authorization: `Bearer ${requestToken}` }
+          });
+
+          if (!oidcResponse.ok) {
+            fail(`GitHub OIDC request failed: HTTP ${oidcResponse.status}`);
+          }
+
+          const oidcPayload = await oidcResponse.json();
+          const subjectToken = oidcPayload.value;
+
+          if (!subjectToken) {
+            fail("GitHub did not return an OIDC token.");
+          }
+
+          // Mask the credential in case a downstream runtime accidentally echoes it.
+          console.log(`::add-mask::${subjectToken}`);
+
+          const exchangeBody = new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            audience: serviceAccountId,
+            subject_token: subjectToken,
+            subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+          });
+
+          const exchangeResponse = await fetch("https://auth.yandex.cloud/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: exchangeBody
+          });
+
+          const exchangePayload = await exchangeResponse.json().catch(() => ({}));
+
+          if (!exchangeResponse.ok || !exchangePayload.access_token) {
+            const reason = exchangePayload.error_description || exchangePayload.error || "token exchange rejected";
+            fail(`Yandex Cloud token exchange failed: HTTP ${exchangeResponse.status}; ${reason}`);
+          }
+
+          console.log(`::add-mask::${exchangePayload.access_token}`);
+
+          if (exchangePayload.token_type !== "Bearer" || !Number(exchangePayload.expires_in)) {
+            fail("Yandex Cloud returned an unexpected token response.");
+          }
+
+          console.log(`OIDC exchange succeeded. IAM token type: Bearer; expires_in: ${exchangePayload.expires_in} seconds. No credentials were printed or saved.`);
+          NODE
