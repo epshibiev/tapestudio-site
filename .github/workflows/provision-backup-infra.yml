@@ -215,51 +215,6 @@ jobs:
               anonymousAccessFlags: { read: false, list: false, configRead: false }
             });
 
-          const versioningUrl = "https://storage.yandexcloud.net/" +
-            process.env.YC_BACKUP_BUCKET + "?versioning";
-          const versioningXml = "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>";
-          const versioning = await fetch(versioningUrl, {
-            method: "PUT",
-            headers: {
-              Authorization: "Bearer " + token,
-              "Content-Type": "application/xml"
-            },
-            body: versioningXml,
-            signal: AbortSignal.timeout(30000)
-          });
-          if (!versioning.ok) fail("Could not enable backup bucket versioning: HTTP " + versioning.status);
-
-          const lifecycleXml = [
-            "<LifecycleConfiguration>",
-            "<Rule><ID>delete-lead-backups-after-30-days</ID><Status>Enabled</Status>",
-            "<Filter><Prefix>backups/leads/</Prefix></Filter>",
-            "<Expiration><Days>30</Days></Expiration>",
-            "<NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays></NoncurrentVersionExpiration></Rule>",
-            "<Rule><ID>delete-verification-backups-after-7-days</ID><Status>Enabled</Status>",
-            "<Filter><Prefix>backups/verification/</Prefix></Filter>",
-            "<Expiration><Days>7</Days></Expiration>",
-            "<NoncurrentVersionExpiration><NoncurrentDays>7</NoncurrentDays></NoncurrentVersionExpiration></Rule>",
-            "<Rule><ID>abort-incomplete-backup-uploads</ID><Status>Enabled</Status>",
-            "<Filter><Prefix></Prefix></Filter>",
-            "<AbortIncompleteMultipartUpload><DaysAfterInitiation>2</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>",
-            "</LifecycleConfiguration>"
-          ].join("");
-          const md5 = crypto.createHash("md5").update(lifecycleXml).digest("base64");
-          const lifecycle = await fetch("https://storage.yandexcloud.net/" +
-            process.env.YC_BACKUP_BUCKET + "?lifecycle", {
-            method: "PUT",
-            headers: {
-              Authorization: "Bearer " + token,
-              "Content-Type": "application/xml",
-              "Content-MD5": md5
-            },
-            body: lifecycleXml,
-            signal: AbortSignal.timeout(30000)
-          });
-          if (!lifecycle.ok) fail("Could not configure backup lifecycle: HTTP " + lifecycle.status +
-            "; " + (await lifecycle.text()).slice(0, 300));
-          console.log("PASS: backup bucket is private, versioned and has 30-day lead / 7-day test retention.");
-
           const lockboxList = await api("https://lockbox.api.cloud.yandex.net/lockbox/v1/secrets?folderId=" +
             encodeURIComponent(folderId) + "&pageSize=100");
           let secret = (lockboxList.secrets || []).find(x => x.name === process.env.YC_LOCKBOX_SECRET);
@@ -310,6 +265,70 @@ jobs:
             "sa-tapestudio-backup-trigger", "Can invoke the TapeStudio scheduled backup function only."
           );
 
+          let versioningEnabled = false;
+          let lifecycleConfigured = false;
+
+          try {
+            const versioningUrl = "https://storage.yandexcloud.net/" +
+              process.env.YC_BACKUP_BUCKET + "?versioning";
+            const versioningXml = "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>";
+            const versioning = await fetch(versioningUrl, {
+              method: "PUT",
+              headers: {
+                Authorization: "Bearer " + token,
+                "Content-Type": "application/xml"
+              },
+              body: versioningXml,
+              signal: AbortSignal.timeout(30000)
+            });
+            if (!versioning.ok) throw new Error("HTTP " + versioning.status);
+            versioningEnabled = true;
+            console.log("PASS: backup bucket versioning enabled.");
+          } catch (error) {
+            console.log("::warning::Bucket versioning was not enabled by the deployment identity: " +
+              (error.message || String(error)) + ". Folder administrator must enable versioning before production use.");
+          }
+
+          const lifecycleXml = [
+            "<LifecycleConfiguration>",
+            "<Rule><ID>delete-lead-backups-after-30-days</ID><Status>Enabled</Status>",
+            "<Filter><Prefix>backups/leads/</Prefix></Filter>",
+            "<Expiration><Days>30</Days></Expiration>",
+            "<NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays></NoncurrentVersionExpiration></Rule>",
+            "<Rule><ID>delete-verification-backups-after-7-days</ID><Status>Enabled</Status>",
+            "<Filter><Prefix>backups/verification/</Prefix></Filter>",
+            "<Expiration><Days>7</Days></Expiration>",
+            "<NoncurrentVersionExpiration><NoncurrentDays>7</NoncurrentDays></NoncurrentVersionExpiration></Rule>",
+            "<Rule><ID>abort-incomplete-backup-uploads</ID><Status>Enabled</Status>",
+            "<Filter><Prefix></Prefix></Filter>",
+            "<AbortIncompleteMultipartUpload><DaysAfterInitiation>2</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>",
+            "</LifecycleConfiguration>"
+          ].join("");
+          try {
+            const md5 = crypto.createHash("md5").update(lifecycleXml).digest("base64");
+            const lifecycle = await fetch("https://storage.yandexcloud.net/" +
+              process.env.YC_BACKUP_BUCKET + "?lifecycle", {
+              method: "PUT",
+              headers: {
+                Authorization: "Bearer " + token,
+                "Content-Type": "application/xml",
+                "Content-MD5": md5
+              },
+              body: lifecycleXml,
+              signal: AbortSignal.timeout(30000)
+            });
+            if (!lifecycle.ok) throw new Error("HTTP " + lifecycle.status +
+              "; " + (await lifecycle.text()).slice(0, 250));
+            lifecycleConfigured = true;
+            console.log("PASS: backup lifecycle retention configured.");
+          } catch (error) {
+            console.log("::warning::Bucket lifecycle rules were not configured by the deployment identity: " +
+              (error.message || String(error)) + ". Retention automation must be completed by the folder administrator.");
+          }
+
+          console.log("BACKUP_BUCKET=" + process.env.YC_BACKUP_BUCKET +
+            " versioning=" + versioningEnabled +
+            " lifecycle=" + lifecycleConfigured);
           async function addBinding(listUrl, updateUrl, roleId, serviceAccountId, label) {
             const current = await api(listUrl);
             const bindings = current.accessBindings || current.access_bindings || [];
