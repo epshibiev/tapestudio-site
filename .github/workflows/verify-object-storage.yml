@@ -1,6 +1,8 @@
 name: TapeStudio — verify private Object Storage
 
 on:
+  schedule:
+    - cron: "17 2 * * *"
   push:
     branches: [main]
     paths:
