@@ -1,4 +1,4 @@
-name: TapeStudio — verify runtime YDB access
+name: TapeStudio — verify runtime access to YDB and API function
 
 on:
   push:
@@ -14,13 +14,15 @@ permissions:
 env:
   YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
   YC_DATABASE_ID: etno1mnmqpvtepa47vhk
+  YC_FUNCTION_ID: d4eupn1r8p1m9ogk98fb
+  YC_API_GATEWAY_URL: https://d5d7lbt2ivjq9m0mo5g7.g4vq2kuy.apigw.yandexcloud.net
   YC_RUNTIME_SERVICE_ACCOUNT_ID: ajenkuij4rdphenga9do
   YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
   YC_GITHUB_AUDIENCE: https://github.com/epshibiev
 
 jobs:
   verify-runtime-access:
-    name: Check runtime service account role on the production database
+    name: Verify runtime database and function invocation permissions
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -127,4 +129,38 @@ jobs:
             console.log("No cloud permissions were changed by this read-only check.");
             process.exit(2);
           }
+
+          const functionAclResponse = await fetch(
+            `https://serverless-functions.api.cloud.yandex.net/functions/v1/functions/${encodeURIComponent(process.env.YC_FUNCTION_ID)}:listAccessBindings?pageSize=100`,
+            { headers: { Authorization: `Bearer ${iamToken}` } }
+          );
+          const functionAclPayload = await functionAclResponse.json().catch(() => ({}));
+          if (!functionAclResponse.ok) {
+            fail(`Could not read Cloud Function permissions: HTTP ${functionAclResponse.status}; ${functionAclPayload.message || functionAclResponse.statusText}`);
+          }
+
+          const functionBindings = functionAclPayload.accessBindings || functionAclPayload.access_bindings || [];
+          const invokeRoles = functionBindings
+            .filter(binding => binding.subject?.type === "serviceAccount"
+              && binding.subject?.id === process.env.YC_RUNTIME_SERVICE_ACCOUNT_ID)
+            .map(binding => binding.roleId || binding.role_id)
+            .filter(Boolean);
+
+          console.log(`Function direct bindings: ${functionBindings.length}; runtime service account roles: ${invokeRoles.join(", ") || "none"}.`);
+          if (!invokeRoles.includes("functions.functionInvoker")) {
+            console.log("MISSING: assign functions.functionInvoker to sa-tapestudio-runtime on the tapestudio-api function.");
+            console.log("The function remains private; no permissions were changed by this check.");
+            process.exit(3);
+          }
+
+          console.log("PASS: runtime service account may invoke tapestudio-api.");
+          const healthResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/health`, {
+            headers: { Origin: "https://epshibiev.github.io" },
+            signal: AbortSignal.timeout(15000)
+          });
+          const health = await healthResponse.json().catch(() => ({}));
+          if (!healthResponse.ok || health.ok !== true || health.database !== "connected") {
+            fail(`API Gateway health check failed: HTTP ${healthResponse.status}; ${JSON.stringify(health)}`);
+          }
+          console.log("PASS: HTTPS API Gateway /health reports YDB connected.");
           NODE
