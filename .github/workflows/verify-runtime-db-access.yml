@@ -302,11 +302,11 @@ jobs:
           const adminPageHtml = await adminPageResponse.text();
           if (!adminPageHtml.includes("PRIVATE WORKSPACE")
             || !adminPageHtml.includes("admin.js?v=20261210-admin-view-fix")
-            || !adminPageHtml.includes("styles.css?v=20261210-admin-view-fix")) {
+            || !adminPageHtml.includes("styles.css?v=20261210-api-prep")) {
             fail("Admin page preview is missing the current cache-busted admin assets.");
           }
 
-          const adminCssResponse = await fetch("https://epshibiev.github.io/tapestudio-site/styles.css?v=20261210-admin-view-fix", {
+          const adminCssResponse = await fetch("https://epshibiev.github.io/tapestudio-site/styles.css?v=20261210-api-prep", {
             signal: AbortSignal.timeout(15000)
           });
           if (!adminCssResponse.ok) {
@@ -331,5 +331,31 @@ jobs:
             fail("Published admin JavaScript is missing the login-to-dashboard transition.");
           }
           console.log("PASS: published admin JavaScript switches from login to dashboard after authentication.");
-          console.log("PASS: private admin page and both current static assets are published.");
+
+          const publicPageResponse = await fetch("https://epshibiev.github.io/tapestudio-site/", {
+            signal: AbortSignal.timeout(15000)
+          });
+          if (!publicPageResponse.ok) {
+            fail(`Public site preview is not reachable: HTTP ${publicPageResponse.status}.`);
+          }
+          const publicPageHtml = await publicPageResponse.text();
+          if (!publicPageHtml.includes("app.js?v=20261210-api-prep")
+            || !publicPageHtml.includes("styles.css?v=20261210-api-prep")
+            || !publicPageHtml.includes('name="website"')) {
+            fail("Public form preview is missing the current API-prepared assets or honeypot field.");
+          }
+
+          const publicJsResponse = await fetch("https://epshibiev.github.io/tapestudio-site/app.js?v=20261210-api-prep", {
+            signal: AbortSignal.timeout(15000)
+          });
+          if (!publicJsResponse.ok) {
+            fail(`Public JavaScript is not reachable: HTTP ${publicJsResponse.status}.`);
+          }
+          const publicJs = await publicJsResponse.text();
+          if (!publicJs.includes("LEADS_INTAKE_ENABLED = false")
+            || !publicJs.includes('fetch(API_BASE + "/leads")')) {
+            fail("Public form must be wired to the API but remain explicitly disabled before launch.");
+          }
+          console.log("PASS: public form is prepared for the API but client-side submission is still disabled.");
+          console.log("PASS: private admin page, public page and current static assets are published.");
           NODE
