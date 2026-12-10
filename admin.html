@@ -71,6 +71,13 @@
         <option value="done">Завершённые</option>
         <option value="archived">Архив</option>
       </select>
+      <select id="channelFilter" aria-label="Фильтр по каналу связи">
+        <option value="">Все каналы</option>
+        <option value="WhatsApp">WhatsApp</option>
+        <option value="Telegram">Telegram</option>
+        <option value="Телефон">Телефон</option>
+        <option value="Email">Email</option>
+      </select>
     </div>
     <div class="admin-content">
       <div class="admin-list-head"><span>ОБРАЩЕНИЕ</span><span>СТАТУС / ДЕЙСТВИЯ</span></div>
@@ -78,10 +85,13 @@
         <div class="admin-empty">Загружаем обращения…</div>
       </div>
     </div>
+    <div class="admin-load-more-wrap">
+      <button class="admin-refresh" id="loadMoreButton" type="button" hidden>Загрузить ещё заявки ↓</button>
+    </div>
     <p class="admin-footer-note" id="dashboardMessage" role="status" aria-live="polite"></p>
   </section>
 </main>
 
-<script src="admin.js?v=20261210-admin-view-fix" defer></script>
+<script src="admin.js?v=20261210-crm-pagination-v1" defer></script>
 </body>
 </html>
