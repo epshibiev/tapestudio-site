@@ -497,22 +497,135 @@ async function checkLoginLimit(event) {
   return attempts <= LOGIN_MAX_ATTEMPTS && !(Number.isFinite(blockedAt) && blockedAt > Date.now());
 }
 
-async function listAdminLeads(status) {
+function makeLeadCursor(lead) {
+  const settings = adminPasswordSettings();
+  if (!settings) throw new Error("Admin password settings are unavailable for cursor signing.");
+  const payload = Buffer.from(JSON.stringify({
+    createdAt: lead.createdAt,
+    id: lead.id
+  })).toString("base64url");
+  const signature = crypto.createHmac("sha256", getSessionSigningKey(settings))
+    .update(payload)
+    .digest("base64url");
+  return payload + "." + signature;
+}
+
+function parseLeadCursor(value) {
+  if (!value) return null;
+  if (typeof value !== "string" || value.length > 2048) {
+    const error = new Error("Некорректный курсор списка заявок.");
+    error.statusCode = 400;
+    throw error;
+  }
+  const match = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(value);
+  if (!match) {
+    const error = new Error("Некорректный курсор списка заявок.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const settings = adminPasswordSettings();
+  if (!settings) throw new Error("Admin password settings are unavailable for cursor validation.");
+  const expected = crypto.createHmac("sha256", getSessionSigningKey(settings))
+    .update(match[1])
+    .digest();
+  const supplied = Buffer.from(match[2], "base64url");
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(expected, supplied)) {
+    const error = new Error("Курсор списка заявок недействителен.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(match[1], "base64url").toString("utf8"));
+  } catch {
+    const error = new Error("Некорректный курсор списка заявок.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (typeof payload.createdAt !== "string"
+    || !Number.isFinite(Date.parse(payload.createdAt))
+    || typeof payload.id !== "string"
+    || !/^[a-f0-9-]{36}$/i.test(payload.id)) {
+    const error = new Error("Некорректный курсор списка заявок.");
+    error.statusCode = 400;
+    throw error;
+  }
+  return payload;
+}
+
+async function listAdminLeads(status, channel, search, cursor, pageSize = 100) {
   await ensureSchema();
+  const safeLimit = Math.min(100, Math.max(1, Number.isInteger(pageSize) ? pageSize : 100));
+  const parsedCursor = parseLeadCursor(cursor);
+  const normalizedSearch = String(search || "")
+    .trim()
+    .normalize("NFC")
+    .toLocaleLowerCase("ru-RU")
+    .slice(0, 120);
   const query = [
     "DECLARE $status AS Utf8;",
+    "DECLARE $channel AS Utf8;",
+    "DECLARE $search AS Utf8;",
+    "DECLARE $cursor_created_at AS Utf8;",
+    "DECLARE $cursor_id AS Utf8;",
     "DECLARE $limit AS Uint64;",
     "SELECT id, name, business_name, business_type, service, channel, contact,",
     "message, status, admin_notes, consent_version, consent_at, created_at, updated_at",
     "FROM leads",
     'WHERE ($status = "" OR status = $status)',
-    "ORDER BY created_at DESC",
+    '  AND ($channel = "" OR channel = $channel)',
+    '  AND ($search = "" OR',
+    "    Unicode::Find(Unicode::ToLower(name), $search) IS NOT NULL OR",
+    "    Unicode::Find(Unicode::ToLower(business_name), $search) IS NOT NULL OR",
+    "    Unicode::Find(Unicode::ToLower(business_type), $search) IS NOT NULL OR",
+    "    Unicode::Find(Unicode::ToLower(service), $search) IS NOT NULL OR",
+    "    Unicode::Find(Unicode::ToLower(channel), $search) IS NOT NULL OR",
+    "    Unicode::Find(Unicode::ToLower(contact), $search) IS NOT NULL OR",
+    "    Unicode::Find(Unicode::ToLower(message), $search) IS NOT NULL)",
+    '  AND ($cursor_created_at = "" OR created_at < $cursor_created_at OR (created_at = $cursor_created_at AND id < $cursor_id))',
+    "ORDER BY created_at DESC, id DESC",
     "LIMIT $limit;"
   ].join("\n");
-  return queryNative(query, {
+  const rows = await queryNative(query, {
     $status: TypedValues.utf8(status || ""),
-    $limit: TypedValues.uint64(100)
+    $channel: TypedValues.utf8(channel || ""),
+    $search: TypedValues.utf8(normalizedSearch),
+    $cursor_created_at: TypedValues.utf8(parsedCursor?.createdAt || ""),
+    $cursor_id: TypedValues.utf8(parsedCursor?.id || ""),
+    $limit: TypedValues.uint64(safeLimit + 1)
   });
+
+  const hasMore = rows.length > safeLimit;
+  const leads = hasMore ? rows.slice(0, safeLimit) : rows;
+  return {
+    leads,
+    nextCursor: hasMore && leads.length ? makeLeadCursor(leads[leads.length - 1]) : null
+  };
+}
+
+async function getAdminLeadStats() {
+  await ensureSchema();
+  const rows = await queryNative(
+    "SELECT status, COUNT(*) AS total FROM leads GROUP BY status;"
+  );
+  const stats = {
+    total: 0,
+    new: 0,
+    in_progress: 0,
+    waiting: 0,
+    done: 0,
+    archived: 0
+  };
+  for (const row of rows) {
+    if (Object.prototype.hasOwnProperty.call(stats, row.status) && row.status !== "total") {
+      stats[row.status] = Number(row.total || 0);
+      stats.total += stats[row.status];
+    }
+  }
+  return stats;
 }
 
 async function updateAdminLead(id, status, notes) {
@@ -969,12 +1082,31 @@ exports.handler = async function handler(event) {
       const auth = await authenticateAdmin(headers);
       if (auth.unavailable) return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
       if (!auth.session) return jsonResponse(401, { ok: false, error: "Требуется вход." }, origin);
-      const requestedStatus = cleanString(event.queryStringParameters?.status, 32);
+      const query = event.queryStringParameters || {};
+      const requestedStatus = cleanString(query.status, 32);
+      const requestedChannel = cleanString(query.channel, 20);
+      const requestedSearch = cleanString(query.q, 120);
+      const requestedCursor = cleanString(query.cursor, 2048);
       if (requestedStatus && !ALLOWED_STATUSES.has(requestedStatus)) {
         return jsonResponse(400, { ok: false, error: "Недопустимый статус." }, origin);
       }
-      const leads = await listAdminLeads(requestedStatus);
-      return jsonResponse(200, { ok: true, leads }, origin);
+      if (requestedChannel && !ALLOWED_CHANNELS.has(requestedChannel)) {
+        return jsonResponse(400, { ok: false, error: "Недопустимый канал связи." }, origin);
+      }
+      const page = await listAdminLeads(
+        requestedStatus,
+        requestedChannel,
+        requestedSearch,
+        requestedCursor,
+        100
+      );
+      const stats = await getAdminLeadStats();
+      return jsonResponse(200, {
+        ok: true,
+        leads: page.leads,
+        next_cursor: page.nextCursor,
+        stats
+      }, origin);
     } catch (error) {
       console.error("Admin lead list failed:", error && error.message || "unknown error");
       return jsonResponse(500, { ok: false, error: "Не удалось загрузить заявки." }, origin);
