@@ -33,17 +33,23 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/yaml-validator/node_modules" node <<'NODE'
           const fs = require("node:fs");
           const yaml = require("yaml");
-          const file = ".github/workflows/provision-backup-infra.yml";
-          const source = fs.readFileSync(file, "utf8");
-          try {
-            const parsed = yaml.parse(source, { uniqueKeys: true });
-            if (!parsed || typeof parsed !== "object" || !parsed.jobs || !parsed.jobs.verify) {
-              throw new Error("Expected jobs.verify is missing.");
+          const files = [
+            [".github/workflows/provision-backup-infra.yml", "verify"],
+            [".github/workflows/deploy-backup-functions.yml", "deploy-and-verify"],
+            [".github/workflows/deploy-yandex-static-site.yml", "deploy"]
+          ];
+          for (const [file, jobName] of files) {
+            const source = fs.readFileSync(file, "utf8");
+            try {
+              const parsed = yaml.parse(source, { uniqueKeys: true });
+              if (!parsed || typeof parsed !== "object" || !parsed.jobs || !parsed.jobs[jobName]) {
+                throw new Error("Expected jobs." + jobName + " is missing.");
+              }
+              console.log("PASS: " + file + " parses as YAML and contains jobs." + jobName + ".");
+            } catch (error) {
+              console.error("YAML validation failed for " + file + ": " + error.message);
+              process.exit(1);
             }
-            console.log("PASS: " + file + " parses as YAML and contains jobs.verify.");
-          } catch (error) {
-            console.error("YAML validation failed for " + file + ": " + error.message);
-            process.exit(1);
           }
           NODE
 
