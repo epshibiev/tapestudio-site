@@ -28,12 +28,12 @@ env:
   YC_GITHUB_AUDIENCE: https://github.com/epshibiev
 
 jobs:
-  admin-ui-smoke:
-    name: Verify published admin and safe lead form assets
+  public-contact-smoke:
+    name: Verify published direct contact links and static assets
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check published pages and cache-busted assets
+      - name: Check public contact panel and browser assets
         shell: bash
         run: |
           set -euo pipefail
@@ -43,7 +43,6 @@ jobs:
             process.exit(1);
           };
           const base = "https://tapestudio-site-web-1491085172.website.yandexcloud.net";
-          const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
           const getText = async (url, label, predicate) => {
             let last = "previous deployment is still being served";
             for (let attempt = 0; attempt < 20; attempt++) {
@@ -53,67 +52,48 @@ jobs:
                   headers: { "Cache-Control": "no-cache" },
                   signal: AbortSignal.timeout(15000)
                 });
-                if (!response.ok) {
-                  last = "HTTP " + response.status;
-                } else {
+                if (!response.ok) last = "HTTP " + response.status;
+                else {
                   const body = await response.text();
                   if (predicate(body)) return body;
-                  last = "received old Pages content";
+                  last = "content predicate did not match";
                 }
               } catch (error) {
                 last = error.message || String(error);
               }
-              await pause(3000);
+              await new Promise(resolve => setTimeout(resolve, 3000));
             }
             fail(label + ": latest version was not published after retries (" + last + ").");
           };
 
-          await getText(base + "/admin.html", "admin.html", body =>
-            body.includes("PRIVATE WORKSPACE")
-            && body.includes("styles.css?v=20261210-crm-delete-v1")
-            && body.includes("admin.js?v=20261210-crm-delete-v2")
-            && body.includes('id="channelFilter"')
-            && body.includes('id="loadMoreButton"')
-            && body.includes('id="exportButton"')
-            && body.includes("Content-Security-Policy")
+          const html = await getText(base + "/", "public index.html", body =>
+            body.includes("app.js?v=20261210-direct-contact-v1")
+            && body.includes("styles.css?v=20261210-four-contact-v1")
+            && body.includes('href="https://t.me/pshibiev_el"')
+            && body.includes('href="https://vk.ru/eldarpshibiev"')
+            && body.includes('href="https://wa.me/79917518435?text=')
+            && body.includes('href="mailto:epshibiev24@gmail.com')
+            && body.includes("Telegram, ВКонтакте, WhatsApp")
+            && !body.includes('id="leadForm"')
+          );
+          if ((html.match(/79917518435/g) || []).length !== 1) {
+            fail("WhatsApp phone must appear only in the link target, not as visible page text.");
+          }
+
+          await getText(base + "/app.js?v=20261210-direct-contact-v1", "public app.js", body =>
+            !body.includes("API_BASE") && !body.includes("fetch(") && !body.includes("leadForm")
           );
 
-          await getText(base + "/styles.css?v=20261210-crm-delete-v1", "admin stylesheet", body =>
-            body.includes("[hidden]")
-            && body.includes("display: none !important")
-            && body.includes(".honeypot")
+          await getText(base + "/styles.css?v=20261210-four-contact-v1", "public styles.css", body =>
+            body.includes(".request-contact-actions")
+            && body.includes(".contact-button-secondary")
+            && body.includes("grid-template-columns:repeat(2,minmax(0,1fr))")
           );
 
-          await getText(base + "/admin.js?v=20261210-crm-delete-v2", "admin JavaScript", body =>
-            body.includes("loginView.hidden = true;")
-            && body.includes("dashboardView.hidden = false;")
-            && body.includes('loginView.setAttribute("aria-hidden", "true")')
-            && body.includes('params.set("cursor", cursor)')
-            && body.includes('result.next_cursor')
-            && body.includes('channelFilter.value')
-            && body.includes('exportAllLeads')
-            && body.includes('createLeadsCsv')
-            && body.includes('exportButton.addEventListener')
-            && body.includes('renderStats(latestStats)')
-          );
-
-          await getText(base + "/", "index.html", body =>
-            body.includes("app.js?v=20261210-api-prep-v2")
-            && body.includes("styles.css?v=20261210-crm-delete-v1")
-            && body.includes('name="website"')
-          );
-
-          await getText(base + "/app.js?v=20261210-api-prep-v2", "public JavaScript", body =>
-            body.includes("LEADS_INTAKE_ENABLED = false")
-            && body.includes('fetch(API_BASE + "/leads",')
-            && body.includes("данные не отправлены")
-          );
-
-          console.log("PASS: admin page and current assets are publicly available.");
-          console.log("PASS: login form is hidden by the published [hidden] CSS rule after authentication.");
-          console.log("PASS: admin JavaScript contains the login-to-dashboard transition.");
-          console.log("PASS: public form is API-ready, has a honeypot, and remains disabled from transmitting data.");
-
+          console.log("PASS: Telegram, VK, WhatsApp and email links are published.");
+          console.log("PASS: WhatsApp number is not shown as visible contact text.");
+          console.log("PASS: public page has no lead form and public JavaScript does not call CRM API.");
+          console.log("PASS: contact panel styling is present in published CSS.");
           NODE
 
   verify-runtime-access:
