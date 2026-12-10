@@ -256,10 +256,12 @@ jobs:
             || selfTest.checks?.session_create !== true
             || selfTest.checks?.session_verify !== true
             || selfTest.checks?.session_revoke !== true
+            || selfTest.checks?.persistent_login_rate_limit !== true
             || selfTest.cleanup !== "completed") {
             fail(`YDB storage round-trip returned an incomplete result: ${JSON.stringify(selfTest)}`);
           }
 
           console.log("PASS: synthetic record was written to YDB, read back, updated, read again, and deleted.");
+          console.log("PASS: admin sessions and persistent YDB login rate limiting were verified; synthetic rate-limit state was cleaned up.");
           console.log("PASS: no test lead was retained and public lead intake remains disabled.");
           NODE
