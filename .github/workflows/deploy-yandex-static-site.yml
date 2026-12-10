@@ -52,10 +52,21 @@ jobs:
           test -s privacy.html
           test -s consent.html
           test -s styles.css
-          if grep -Eiq 'fonts\.googleapis\.com|fonts\.gstatic\.com|googletagmanager|google-analytics|facebook\.net|doubleclick\.net' index.html admin.html privacy.html consent.html styles.css app.js admin.js; then
-            echo "::error::Found an unreviewed external font, analytics or tracking dependency."
-            exit 1
-          fi
+          python - <<'PY'
+          from pathlib import Path
+          forbidden = (
+              "fonts.googleapis.com",
+              "fonts.gstatic.com",
+              "googletagmanager",
+              "google-analytics",
+              "facebook.net",
+              "doubleclick.net",
+          )
+          for name in ("index.html", "admin.html", "privacy.html", "consent.html", "styles.css", "app.js", "admin.js"):
+              content = Path(name).read_text(encoding="utf-8").lower()
+              matches = [domain for domain in forbidden if domain in content]
+              assert not matches, f"Unreviewed third-party dependency in {name}: {matches}"
+          PY
           grep -q 'LEADS_INTAKE_ENABLED = false' app.js
           grep -q 'consent.html' index.html
           grep -q 'privacy.html' index.html
