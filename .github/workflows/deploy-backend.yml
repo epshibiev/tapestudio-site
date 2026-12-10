@@ -12,6 +12,10 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: tapestudio-production-backend
+  cancel-in-progress: false
+
 env:
   YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
   YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
