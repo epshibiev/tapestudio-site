@@ -176,6 +176,25 @@ function rowsEqual(expected, actual) {
   return true;
 }
 
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function waitForLocalDatabase(sql) {
+  let lastError;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      const [rows] = await sql`SELECT 1 AS ready`;
+      if (Number(rows?.[0]?.ready) === 1) return;
+      lastError = new Error("YDB readiness query returned an unexpected result.");
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(1000);
+  }
+  fail("Local YDB accepted TCP but did not become query-ready: " + (lastError?.message || "unknown error"));
+}
+
 async function upsertRows(sql, rows) {
   for (const row of rows) {
     await sql`
@@ -249,6 +268,8 @@ async function main() {
   try {
     await driver.ready();
     const sql = query(driver);
+    await waitForLocalDatabase(sql);
+    console.log("PASS: disposable local YDB database is query-ready.");
 
     await sql`
       CREATE TABLE leads_restore_verification (
