@@ -254,6 +254,7 @@ jobs:
             || selfTest.checks?.pagination !== true
             || selfTest.checks?.search !== true
             || selfTest.checks?.global_stats !== true
+            || selfTest.checks?.delete !== true
             || selfTest.checks?.update !== true
             || selfTest.checks?.reread !== true
             || selfTest.checks?.session_create !== true
@@ -265,7 +266,7 @@ jobs:
           }
 
           console.log("PASS: synthetic record was written to YDB, read back, updated, read again, and deleted.");
-          console.log("PASS: CRM search, channel filters, signed pagination, global statistics, session controls, and persistent login throttling were checked.");
+          console.log("PASS: CRM search, channel filters, signed pagination, global statistics, deletion, session controls, and persistent login throttling were checked.");
           console.log("PASS: admin sessions and persistent YDB login rate limiting were verified; synthetic rate-limit state was cleaned up.");
           console.log("PASS: no test lead was retained and public lead intake remains disabled.");
           NODE
