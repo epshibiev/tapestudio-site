@@ -777,10 +777,12 @@ async function runStorageRoundTripTest() {
   let sessionVerifyPassed = false;
   let sessionRevokePassed = false;
   let persistentRateLimitPassed = false;
+  let publicLeadRateLimitPassed = false;
   const attemptedLeadIds = [];
   let sessionToken = "";
   let sessionTokenHash = "";
   let rateLimitIpHash = "";
+  let publicLeadRateLimitIpHash = "";
   let stage = "ensure-schema";
 
   try {
@@ -920,6 +922,25 @@ async function runStorageRoundTripTest() {
     }
     persistentRateLimitPassed = true;
 
+    stage = "public-lead-submission-rate-limit";
+    const syntheticPublicIp = "tapestudio-public-lead-self-test-" + crypto.randomUUID();
+    publicLeadRateLimitIpHash = crypto.createHash("sha256").update(syntheticPublicIp).digest("hex");
+    const publicRateLimitEvent = {
+      requestContext: { identity: { sourceIp: syntheticPublicIp } }
+    };
+    for (let attempt = 1; attempt <= PUBLIC_LEAD_MAX_ATTEMPTS; attempt++) {
+      const allowed = await checkPublicLeadLimit(publicRateLimitEvent);
+      if (!allowed) {
+        throw new Error("Public lead submission limiter blocked before the configured threshold.");
+      }
+    }
+    const publicBlocked = await checkPublicLeadLimit(publicRateLimitEvent);
+    const publicStillBlocked = await checkPublicLeadLimit(publicRateLimitEvent);
+    if (publicBlocked || publicStillBlocked) {
+      throw new Error("Public lead submission limiter did not block attempts beyond the configured threshold.");
+    }
+    publicLeadRateLimitPassed = true;
+
     return {
       ok: true,
       test_id: id,
@@ -936,7 +957,8 @@ async function runStorageRoundTripTest() {
         session_create: sessionCreatePassed,
         session_verify: sessionVerifyPassed,
         session_revoke: sessionRevokePassed,
-        persistent_login_rate_limit: persistentRateLimitPassed
+        persistent_login_rate_limit: persistentRateLimitPassed,
+        public_lead_rate_limit: publicLeadRateLimitPassed
       },
       cleanup: "completed"
     };
@@ -944,6 +966,24 @@ async function runStorageRoundTripTest() {
     error.storageSelfTestStage = stage;
     throw error;
   } finally {
+    if (publicLeadRateLimitIpHash) {
+      try {
+        await queryNative(
+          "DECLARE $ip_hash AS Utf8; DELETE FROM public_lead_submission_events WHERE ip_hash = $ip_hash;",
+          { $ip_hash: TypedValues.utf8(publicLeadRateLimitIpHash) }
+        );
+        const remainingPublicAttempts = await queryNative(
+          "DECLARE $ip_hash AS Utf8; SELECT id FROM public_lead_submission_events WHERE ip_hash = $ip_hash LIMIT 1;",
+          { $ip_hash: TypedValues.utf8(publicLeadRateLimitIpHash) }
+        );
+        if (remainingPublicAttempts.length) {
+          throw new Error("Synthetic public submission rate-limit rows remained after cleanup.");
+        }
+      } catch (error) {
+        error.storageSelfTestStage = "cleanup-test-public-lead-rate-limit";
+        throw error;
+      }
+    }
     if (rateLimitIpHash) {
       try {
         await queryNative(
