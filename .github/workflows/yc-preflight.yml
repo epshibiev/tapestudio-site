@@ -27,8 +27,16 @@ jobs:
         run: |
           set -euo pipefail
           curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash
-          source "$HOME/.bashrc"
-          command -v yc
+          YC_BIN="$HOME/yandex-cloud/bin/yc"
+          if [[ ! -x "$YC_BIN" ]]; then
+            YC_BIN="$(find "$HOME" -type f -name yc -perm -111 -print -quit)"
+          fi
+          if [[ -z "$YC_BIN" || ! -x "$YC_BIN" ]]; then
+            echo "Yandex Cloud CLI binary was not found after installation."
+            exit 1
+          fi
+          echo "$(dirname "$YC_BIN")" >> "$GITHUB_PATH"
+          export PATH="$(dirname "$YC_BIN"):$PATH"
           yc version
 
       - name: Exchange GitHub OIDC token for temporary Yandex Cloud IAM token
