@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#171311">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Администрирование — TapeStudio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="admin-body">
+<header class="admin-header">
+  <a class="brand" href="index.html" aria-label="TapeStudio"><span class="brand-mark">T</span><span>TAPE<span class="brand-light">STUDIO</span></span></a>
+  <div class="admin-header-right">
+    <span class="admin-kicker">PRIVATE WORKSPACE</span>
+    <button class="admin-logout" id="logoutButton" type="button" hidden>Выйти ↗</button>
+  </div>
+</header>
+
+<main class="admin-main">
+  <section class="admin-login-wrap" id="loginView">
+    <div class="admin-login-card">
+      <div class="section-label">TAPESTUDIO / ADMIN</div>
+      <h1>Рабочее<br><em>пространство.</em></h1>
+      <p class="admin-subtitle">Закрытый доступ к обращениям клиентов и управлению заявками.</p>
+      <form id="loginForm" class="admin-login-form">
+        <label for="adminPassword">Пароль администратора</label>
+        <input id="adminPassword" name="password" type="password" autocomplete="current-password" minlength="1" maxlength="256" required placeholder="Введите пароль">
+        <button class="button button-primary" type="submit" id="loginButton">Войти <span>↗</span></button>
+        <p class="admin-message" id="loginMessage" role="status" aria-live="polite"></p>
+      </form>
+      <div class="admin-login-foot"><span class="admin-lock">▣</span> Сессия действует до 12 часов. После закрытия вкладки потребуется повторный вход.</div>
+    </div>
+    <div class="admin-login-side">
+      <div class="admin-side-index">01 — PRIVATE ACCESS</div>
+      <div class="admin-side-mark">T<span>✳</span></div>
+      <p>Every request.<br><em>One clear view.</em></p>
+    </div>
+  </section>
+
+  <section class="admin-dashboard" id="dashboardView" hidden>
+    <div class="admin-dashboard-top">
+      <div>
+        <div class="section-label">TAPESTUDIO / LEAD MANAGEMENT</div>
+        <h1>Заявки <em>клиентов.</em></h1>
+        <p class="admin-subtitle">Все обращения в одном месте. Обновляйте статус и оставляйте внутренние заметки.</p>
+      </div>
+      <button class="admin-refresh" id="refreshButton" type="button">↻ Обновить</button>
+    </div>
+    <div class="admin-stats" id="stats">
+      <article><span>Всего</span><strong id="statAll">—</strong></article>
+      <article><span>Новые</span><strong id="statNew">—</strong></article>
+      <article><span>В работе</span><strong id="statProgress">—</strong></article>
+      <article><span>Ожидают ответа</span><strong id="statWaiting">—</strong></article>
+      <article><span>Завершены</span><strong id="statDone">—</strong></article>
+    </div>
+    <div class="admin-toolbar">
+      <div class="admin-search">
+        <span>⌕</span>
+        <input id="searchInput" type="search" placeholder="Поиск по имени, заведению или контакту" autocomplete="off">
+      </div>
+      <select id="statusFilter" aria-label="Фильтр по статусу">
+        <option value="">Все статусы</option>
+        <option value="new">Новые</option>
+        <option value="in_progress">В работе</option>
+        <option value="waiting">Ожидают ответа</option>
+        <option value="done">Завершённые</option>
+        <option value="archived">Архив</option>
+      </select>
+    </div>
+    <div class="admin-content">
+      <div class="admin-list-head"><span>ОБРАЩЕНИЕ</span><span>СТАТУС / ДЕЙСТВИЯ</span></div>
+      <div class="admin-lead-list" id="leadList" aria-live="polite">
+        <div class="admin-empty">Загружаем обращения…</div>
+      </div>
+    </div>
+    <p class="admin-footer-note" id="dashboardMessage" role="status" aria-live="polite"></p>
+  </section>
+</main>
+
+<script src="admin.js" defer></script>
+</body>
+</html>
