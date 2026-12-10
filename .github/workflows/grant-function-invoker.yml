@@ -1,0 +1,134 @@
+name: TapeStudio — grant API Gateway function invoker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/grant-function-invoker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_RUNTIME_SERVICE_ACCOUNT_ID: ajenkuij4rdphenga9do
+  YC_FUNCTION_ID: d4eupn1r8p1m9ogk98fb
+  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+
+jobs:
+  grant:
+    name: Add least-privilege invoker binding to tapestudio-api
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install Yandex Cloud CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash
+          test -x "$HOME/yandex-cloud/bin/yc"
+
+      - name: Add only the runtime service account invoker role
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const fail = message => { console.error(message); process.exit(1); };
+          const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          if (!requestUrl || !requestToken) fail("GitHub OIDC environment is missing.");
+
+          const oidcUrl = new URL(requestUrl);
+          oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
+          const oidcResponse = await fetch(oidcUrl, {
+            headers: { Authorization: `Bearer ${requestToken}` }
+          });
+          if (!oidcResponse.ok) fail(`GitHub OIDC request failed: HTTP ${oidcResponse.status}`);
+          const subjectToken = (await oidcResponse.json()).value;
+          if (!subjectToken) fail("GitHub did not return an OIDC token.");
+          console.log(`::add-mask::${subjectToken}`);
+
+          const body = new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
+            subject_token: subjectToken,
+            subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+          });
+          const exchange = await fetch("https://auth.yandex.cloud/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body
+          });
+          const data = await exchange.json().catch(() => ({}));
+          if (!exchange.ok || !data.access_token) {
+            fail(`Yandex Cloud token exchange failed: HTTP ${exchange.status}; ${data.error_description || data.error || "unknown error"}`);
+          }
+
+          const cli = `${process.env.HOME}/yandex-cloud/bin/yc`;
+          const cliEnv = { ...process.env, YC_IAM_TOKEN: data.access_token };
+          const baseArgs = [
+            "--format", "json", "--no-pager",
+            "serverless", "function", "list-access-bindings",
+            "--id", process.env.YC_FUNCTION_ID
+          ];
+
+          function runCli(args) {
+            return spawn(args);
+          }
+          function spawn(args) {
+            const { spawnSync } = requireChildProcess;
+            const result = spawnSync(cli, args, {
+              encoding: "utf8",
+              maxBuffer: 1024 * 1024,
+              env: cliEnv
+            });
+            if (result.status !== 0) {
+              const detail = (result.stderr || result.stdout || "YC CLI command failed").trim();
+              fail(detail.slice(0, 1800));
+            }
+            return JSON.parse(result.stdout);
+          }
+          const { spawnSync: unused } = await import("node:child_process");
+          const requireChildProcess = await import("node:child_process");
+
+          let bindings = runCli(baseArgs);
+          if (!Array.isArray(bindings)) {
+            bindings = bindings.access_bindings || bindings.accessBindings || bindings.bindings || [];
+          }
+          const exists = bindings.some(binding =>
+            binding.subject?.type === "serviceAccount"
+            && binding.subject?.id === process.env.YC_RUNTIME_SERVICE_ACCOUNT_ID
+            && (binding.roleId || binding.role_id) === "functions.functionInvoker"
+          );
+
+          if (!exists) {
+            console.log("Invoker role is missing; attempting least-privilege assignment.");
+            runCli([
+              "--format", "json", "--no-pager",
+              "serverless", "function", "add-access-binding",
+              "--id", process.env.YC_FUNCTION_ID,
+              "--role", "functions.functionInvoker",
+              "--service-account-id", process.env.YC_RUNTIME_SERVICE_ACCOUNT_ID
+            ]);
+          } else {
+            console.log("Invoker role already exists; no duplicate assignment needed.");
+          }
+
+          await pause(1500);
+          let verified = runCli(baseArgs);
+          if (!Array.isArray(verified)) {
+            verified = verified.access_bindings || verified.accessBindings || verified.bindings || [];
+          }
+          const confirmed = verified.some(binding =>
+            binding.subject?.type === "serviceAccount"
+            && binding.subject?.id === process.env.YC_RUNTIME_SERVICE_ACCOUNT_ID
+            && (binding.roleId || binding.role_id) === "functions.functionInvoker"
+          );
+          if (!confirmed) fail("The function invoker binding could not be confirmed after assignment.");
+          console.log("PASS: sa-tapestudio-runtime has functions.functionInvoker on tapestudio-api. The function remains private.");
+          NODE
