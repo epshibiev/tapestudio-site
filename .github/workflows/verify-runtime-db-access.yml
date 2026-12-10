@@ -71,7 +71,7 @@ jobs:
           await getText(base + "/admin.html", "admin.html", body =>
             body.includes("PRIVATE WORKSPACE")
             && body.includes("styles.css?v=20261210-crm-delete-v1")
-            && body.includes("admin.js?v=20261210-crm-delete-v1")
+            && body.includes("admin.js?v=20261210-crm-delete-v2")
             && body.includes('id="channelFilter"')
             && body.includes('id="loadMoreButton"')
             && body.includes('id="exportButton"')
@@ -84,7 +84,7 @@ jobs:
             && body.includes(".honeypot")
           );
 
-          await getText(base + "/admin.js?v=20261210-crm-delete-v1", "admin JavaScript", body =>
+          await getText(base + "/admin.js?v=20261210-crm-delete-v2", "admin JavaScript", body =>
             body.includes("loginView.hidden = true;")
             && body.includes("dashboardView.hidden = false;")
             && body.includes('loginView.setAttribute("aria-hidden", "true")')
@@ -94,6 +94,7 @@ jobs:
             && body.includes('exportAllLeads')
             && body.includes('createLeadsCsv')
             && body.includes('exportButton.addEventListener')
+            && body.includes('renderStats(latestStats)')
           );
 
           await getText(base + "/", "index.html", body =>
@@ -426,7 +427,7 @@ jobs:
             "https://epshibiev.github.io/tapestudio-site/admin.html",
             "admin.html",
             body => body.includes("PRIVATE WORKSPACE")
-              && body.includes("admin.js?v=20261210-crm-delete-v1")
+              && body.includes("admin.js?v=20261210-crm-delete-v2")
               && body.includes("styles.css?v=20261210-crm-delete-v1")
           );
           const adminCss = await getPublishedText(
@@ -437,7 +438,7 @@ jobs:
           console.log("PASS: published admin stylesheet enforces [hidden] display:none.");
 
           const adminJs = await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-crm-delete-v1",
+            "https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-crm-delete-v2",
             "admin JavaScript",
             body => body.includes("loginView.hidden = true;")
               && body.includes("dashboardView.hidden = false;")
