@@ -1,0 +1,70 @@
+name: Validate and deploy TapeStudio preview
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check JavaScript syntax
+        run: node --check app.js
+      - name: Validate required page elements and paths
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import re
+          class Check(HTMLParser):
+              def error(self, message):
+                  raise RuntimeError(message)
+          for name in ("index.html", "privacy.html"):
+              p=Path(name)
+              assert p.exists(), f"Missing {name}"
+              parser=Check()
+              parser.feed(p.read_text(encoding="utf-8"))
+              parser.close()
+          html=Path("index.html").read_text(encoding="utf-8")
+          js=Path("app.js").read_text(encoding="utf-8")
+          for field in ("name", "business", "businessType", "service", "channel", "contact", "message", "consent"):
+              assert f'name="{field}"' in html, f"Missing form field: {field}"
+          assert 'href="privacy.html"' in html, "Privacy draft link missing"
+          assert "localStorage" not in js, "Do not store leads in browser localStorage"
+          assert "Заявка пока не отправлена" in js, "Disabled form must not fake successful submission"
+          assert Path("styles.css").exists() and Path("app.js").exists()
+          print("TapeStudio static checks passed.")
+          PY
+
+  deploy-preview:
+    if: github.event_name != 'pull_request'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Upload static site
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: '.'
+      - name: Deploy preview
+        id: deployment
+        uses: actions/deploy-pages@v4
