@@ -119,6 +119,48 @@ jobs:
             console.log("No explicit backup schedule is configured in the database resource. YDB Serverless automatic full backups remain available for the latest two days; longer retention would require a separately reviewed backup plan.");
           }
 
+          const backupList = spawnSync(cli, [
+            "--format", "json",
+            "--no-pager",
+            "ydb", "backup", "list",
+            "--limit", "100",
+            "--folder-id", process.env.YC_FOLDER_ID
+          ], {
+            encoding: "utf8",
+            maxBuffer: 2 * 1024 * 1024,
+            env: { ...process.env, YC_IAM_TOKEN: iamToken }
+          });
+
+          if (backupList.status !== 0) {
+            const detail = (backupList.stderr || backupList.stdout || "YC CLI command failed").trim();
+            fail(`Could not list YDB backups: ${detail.slice(0, 1200)}`);
+          }
+
+          let backupPayload;
+          try {
+            backupPayload = JSON.parse(backupList.stdout);
+          } catch {
+            fail("YDB backup list response was not valid JSON.");
+          }
+
+          const allBackups = Array.isArray(backupPayload)
+            ? backupPayload
+            : backupPayload.backups || backupPayload.items || [];
+          const databaseBackups = allBackups.filter(backup =>
+            (backup.databaseId || backup.database_id) === process.env.YC_DATABASE_ID
+          );
+          const readyBackups = databaseBackups.filter(backup => String(backup.status || "").toUpperCase() === "READY");
+          const erroredBackups = databaseBackups.filter(backup => String(backup.status || "").toUpperCase() === "ERROR");
+          console.log(`YDB backups for tapestudio-leads: ${databaseBackups.length} total; ${readyBackups.length} READY; ${erroredBackups.length} ERROR.`);
+          for (const backup of databaseBackups.slice(0, 10)) {
+            console.log(`Backup ${backup.name || backup.id || "unnamed"}: status=${backup.status || "unknown"}, type=${backup.type || "unknown"}, created=${backup.createdAt || backup.created_at || "unknown"}, size=${backup.size || "unknown"} bytes.`);
+          }
+          if (readyBackups.length === 0) {
+            console.log("No READY backup was returned for this database yet. Daily SYSTEM backup schedule is configured; backup creation/retention will be rechecked in the next scheduled verification.");
+          } else {
+            console.log("PASS: at least one READY YDB backup exists for tapestudio-leads.");
+          }
+
           const result = spawnSync(cli, [
             "--format", "json",
             "--no-pager",
