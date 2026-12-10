@@ -104,13 +104,23 @@ jobs:
         run: |
           set -euo pipefail
           yc config profile create tapestudio-ci >/dev/null 2>&1 || true
-          yc config set token "$YC_IAM_TOKEN" --profile tapestudio-ci --no-user-output
+          # Yandex Cloud CLI reads short-lived IAM credentials directly from YC_IAM_TOKEN.
+          export YC_IAM_TOKEN
           yc config set folder-id "$YC_FOLDER_ID" --profile tapestudio-ci --no-user-output
-          yc ydb database add-access-binding "$YC_DATABASE_ID" \
-            --role ydb.editor \
-            --service-account-id "$YC_RUNTIME_SERVICE_ACCOUNT_ID" \
-            --profile tapestudio-ci \
-            --no-user-output \
-            --format json
-          echo "Granted ydb.editor to sa-tapestudio-runtime on the TapeStudio database."
+          BINDINGS="$(yc ydb database list-access-bindings "$YC_DATABASE_ID" --profile tapestudio-ci --format json --no-user-output)"
+          if echo "$BINDINGS" | jq -e --arg sa "$YC_RUNTIME_SERVICE_ACCOUNT_ID" '
+            (.access_bindings // .accessBindings // [])[]
+            | select((.role_id // .roleId) == "ydb.editor")
+            | select(.subject.id == $sa and .subject.type == "serviceAccount")
+          ' >/dev/null; then
+            echo "Runtime ydb.editor binding already exists; no change needed."
+          else
+            yc ydb database add-access-binding "$YC_DATABASE_ID" \
+              --role ydb.editor \
+              --service-account-id "$YC_RUNTIME_SERVICE_ACCOUNT_ID" \
+              --profile tapestudio-ci \
+              --no-user-output \
+              --format json
+            echo "Granted ydb.editor to sa-tapestudio-runtime on the TapeStudio database."
+          fi
           yc ydb database list-access-bindings "$YC_DATABASE_ID" --profile tapestudio-ci --format json --no-user-output
