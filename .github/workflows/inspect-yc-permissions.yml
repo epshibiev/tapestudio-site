@@ -1,0 +1,81 @@
+name: TapeStudio — inspect Yandex Cloud permissions
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
+  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Exchange GitHub OIDC token and inspect existing identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          const oidcUrl = new URL(requestUrl);
+          oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
+          const oidc = await fetch(oidcUrl, { headers: { Authorization: "Bearer " + requestToken } });
+          if (!oidc.ok) throw new Error("OIDC failed: HTTP " + oidc.status);
+          const subjectToken = (await oidc.json()).value;
+          console.log("::add-mask::" + subjectToken);
+          const exchange = await fetch("https://auth.yandex.cloud/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+              requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
+              subject_token: subjectToken,
+              subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+            })
+          });
+          const auth = await exchange.json().catch(() => ({}));
+          if (!exchange.ok || !auth.access_token) throw new Error("IAM exchange failed: HTTP " + exchange.status);
+          console.log("::add-mask::" + auth.access_token);
+          const headers = { Authorization: "Bearer " + auth.access_token };
+          async function get(url) {
+            const response = await fetch(url, { headers });
+            const data = await response.json().catch(() => ({}));
+            return { status: response.status, data };
+          }
+
+          const sa = await get("https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts?folderId=" +
+            encodeURIComponent(process.env.YC_FOLDER_ID) + "&pageSize=100");
+          if (sa.status !== 200) throw new Error("Cannot list service accounts: HTTP " + sa.status +
+            " " + JSON.stringify(sa.data).slice(0, 500));
+          const accounts = (sa.data.serviceAccounts || []).map(x => ({
+            name: x.name, id: x.id, description: x.description
+          }));
+          console.log("SERVICE_ACCOUNTS=" + JSON.stringify(accounts));
+
+          const folder = await get("https://resource-manager.api.cloud.yandex.net/resource-manager/v1/folders/" +
+            encodeURIComponent(process.env.YC_FOLDER_ID) + ":listAccessBindings");
+          if (folder.status === 200) {
+            console.log("FOLDER_BINDINGS=" + JSON.stringify(folder.data.accessBindings || []));
+          } else {
+            console.log("FOLDER_BINDINGS_UNAVAILABLE_HTTP=" + folder.status);
+          }
+
+          const deploy = await get("https://iam.api.cloud.yandex.net/iam/v1/serviceAccounts/" +
+            encodeURIComponent(process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID) + ":listAccessBindings");
+          if (deploy.status === 200) {
+            console.log("DEPLOY_SA_BINDINGS=" + JSON.stringify(deploy.data.accessBindings || []));
+          } else {
+            console.log("DEPLOY_SA_BINDINGS_UNAVAILABLE_HTTP=" + deploy.status);
+          }
+          NODE
