@@ -7,8 +7,7 @@ const {
   Column,
   TableDescription,
   Types,
-  TypedValues,
-  RowType
+  TypedValues
 } = require("ydb-sdk");
 
 const TABLE_NAME = "leads";
@@ -273,8 +272,7 @@ async function queryNative(text, parameters = {}) {
     fn: async session => {
       const result = await session.execute({
         text,
-        parameters,
-        rowMode: RowType.Native
+        parameters
       });
       const { resultSets, opFinished } = result;
       const first = await resultSets.next();
@@ -481,15 +479,33 @@ async function readLeadById(id) {
 }
 
 async function deleteLeadById(id) {
+  const driver = await getDriver();
   const query = [
     "DECLARE $id AS Utf8;",
     "DELETE FROM leads WHERE id = $id;"
   ].join("\n");
-  await queryNative(query, { $id: TypedValues.utf8(id) });
+  await driver.tableClient.withSession(session => session.executeQuery(query, {
+    $id: TypedValues.utf8(id)
+  }));
+}
+
+async function deleteStaleStorageTestRecords() {
+  const driver = await getDriver();
+  const query = [
+    "DECLARE $business_type AS Utf8;",
+    "DECLARE $consent_version AS Utf8;",
+    "DELETE FROM leads",
+    "WHERE business_type = $business_type AND consent_version = $consent_version;"
+  ].join("\n");
+  await driver.tableClient.withSession(session => session.executeQuery(query, {
+    $business_type: TypedValues.utf8("internal-test"),
+    $consent_version: TypedValues.utf8("internal-test-no-personal-data")
+  }));
 }
 
 async function runStorageRoundTripTest() {
   await ensureSchema();
+  await deleteStaleStorageTestRecords();
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const testRecord = {
@@ -559,11 +575,15 @@ async function runStorageRoundTripTest() {
     throw error;
   } finally {
     stage = "cleanup-test-lead";
-    await deleteLeadById(id);
-    const remaining = await readLeadById(id);
-    if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
-    deletePassed = true;
-    if (!deletePassed) throw new Error("Self-test cleanup was not confirmed.");
+    try {
+      await deleteLeadById(id);
+      const remaining = await readLeadById(id);
+      if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
+      deletePassed = true;
+    } catch (error) {
+      error.storageSelfTestStage = "cleanup-test-lead";
+      throw error;
+    }
   }
 }
 
