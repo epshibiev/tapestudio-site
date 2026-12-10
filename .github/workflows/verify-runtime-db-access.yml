@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/verify-runtime-db-access.yml"
+      - "admin.html"
+      - "admin.js"
+      - "app.js"
+      - "index.html"
+      - "styles.css"
   workflow_dispatch:
 
 permissions:
@@ -21,6 +26,67 @@ env:
   YC_GITHUB_AUDIENCE: https://github.com/epshibiev
 
 jobs:
+  admin-ui-smoke:
+    name: Verify published admin and safe lead form assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check published pages and cache-busted assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const fail = message => {
+            console.error(message);
+            process.exit(1);
+          };
+          const base = "https://epshibiev.github.io/tapestudio-site";
+          const getText = async (url, label) => {
+            const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+            if (!response.ok) fail(`${label}: HTTP ${response.status}`);
+            return response.text();
+          };
+
+          const adminHtml = await getText(`${base}/admin.html`, "admin.html");
+          if (!adminHtml.includes("PRIVATE WORKSPACE")
+            || !adminHtml.includes("styles.css?v=20261210-api-prep")
+            || !adminHtml.includes("admin.js?v=20261210-admin-view-fix")) {
+            fail("Published admin page does not reference the current assets.");
+          }
+
+          const adminCss = await getText(`${base}/styles.css?v=20261210-api-prep`, "admin stylesheet");
+          if (!/\[hidden\]\s*\{[^}]*display:\s*none\s*!important/s.test(adminCss)) {
+            fail("Published CSS does not enforce the hidden attribute.");
+          }
+          if (!adminCss.includes(".honeypot")) fail("Honeypot styling is missing.");
+
+          const adminJs = await getText(`${base}/admin.js?v=20261210-admin-view-fix`, "admin JavaScript");
+          if (!adminJs.includes("loginView.hidden = true;")
+            || !adminJs.includes("dashboardView.hidden = false;")
+            || !adminJs.includes('loginView.setAttribute("aria-hidden", "true")')) {
+            fail("Admin login-to-dashboard transition is missing.");
+          }
+
+          const publicHtml = await getText(`${base}/`, "index.html");
+          if (!publicHtml.includes("app.js?v=20261210-api-prep")
+            || !publicHtml.includes("styles.css?v=20261210-api-prep")
+            || !publicHtml.includes('name="website"')) {
+            fail("Public form page is missing API-ready assets or honeypot.");
+          }
+
+          const publicJs = await getText(`${base}/app.js?v=20261210-api-prep`, "public JavaScript");
+          if (!publicJs.includes("LEADS_INTAKE_ENABLED = false")
+            || !publicJs.includes('fetch(API_BASE + "/leads")')
+            || !publicJs.includes("данные не отправлены")) {
+            fail("Public form must be wired for API but disabled before approval.");
+          }
+
+          console.log("PASS: admin page and current assets are publicly available.");
+          console.log("PASS: login form is hidden by the published [hidden] CSS rule after authentication.");
+          console.log("PASS: admin JavaScript contains the login-to-dashboard transition.");
+          console.log("PASS: public form is API-ready, has a honeypot, and remains disabled from transmitting data.");
+          NODE
+
   verify-runtime-access:
     name: Verify runtime database and function invocation permissions
     runs-on: ubuntu-latest
