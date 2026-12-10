@@ -703,6 +703,7 @@ async function runStorageRoundTripTest() {
   let paginationPassed = false;
   let searchPassed = false;
   let statsPassed = false;
+  let deletePassed = false;
   let updatePassed = false;
   let rereadPassed = false;
   let sessionCreatePassed = false;
@@ -764,13 +765,6 @@ async function runStorageRoundTripTest() {
     }
     statsPassed = true;
 
-    stage = "delete-lead";
-    await deleteLeadById(secondId);
-    if (await readLeadById(secondId)) {
-      throw new Error("Lead deletion did not remove the synthetic record from YDB.");
-    }
-    const deletePassed = true;
-
     stage = "update-lead";
     const note = "SELF-TEST " + id;
     await updateAdminLead(id, "in_progress", note);
@@ -802,6 +796,24 @@ async function runStorageRoundTripTest() {
       throw new Error("New admin session did not authenticate against YDB.");
     }
     sessionVerifyPassed = true;
+
+    stage = "delete-lead-through-authenticated-route";
+    const deleteResponse = await exports.handler({
+      httpMethod: "DELETE",
+      path: "/admin/leads/" + id,
+      headers: {
+        Authorization: "Bearer " + sessionToken,
+        Origin: "https://epshibiev.github.io"
+      }
+    });
+    const deletePayload = JSON.parse(deleteResponse.body || "{}");
+    if (deleteResponse.statusCode !== 200 || deletePayload.ok !== true || deletePayload.deleted !== true) {
+      throw new Error("Authenticated DELETE route did not confirm successful removal of a synthetic lead.");
+    }
+    if (await readLeadById(id)) {
+      throw new Error("Authenticated DELETE route returned success but the synthetic lead remained in YDB.");
+    }
+    deletePassed = true;
 
     stage = "revoke-admin-session";
     const driver = await getDriver();
