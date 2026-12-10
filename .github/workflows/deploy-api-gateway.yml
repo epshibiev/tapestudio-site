@@ -1,0 +1,224 @@
+name: TapeStudio — deploy HTTPS API Gateway
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/deploy-api-gateway.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
+  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_GATEWAY_SERVICE_ACCOUNT_ID: ajenkuij4rdphenga9do
+  YC_FUNCTION_ID: d4eupn1r8p1m9ogk98fb
+  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+  YC_GATEWAY_NAME: tapestudio-api
+  YC_GATEWAY_DESCRIPTION: TapeStudio public HTTPS API for health and lead intake
+
+jobs:
+  deploy:
+    name: Create or verify TapeStudio HTTPS API Gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Authenticate using GitHub OIDC and provision API Gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const fail = (message) => { console.error(message); process.exit(1); };
+          const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          if (!requestUrl || !requestToken) fail("GitHub OIDC environment is missing.");
+
+          const oidcUrl = new URL(requestUrl);
+          oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
+          const oidcResponse = await fetch(oidcUrl, {
+            headers: { Authorization: `Bearer ${requestToken}` }
+          });
+          if (!oidcResponse.ok) fail(`GitHub OIDC request failed: HTTP ${oidcResponse.status}`);
+
+          const subjectToken = (await oidcResponse.json()).value;
+          if (!subjectToken) fail("GitHub did not return an OIDC token.");
+          console.log(`::add-mask::${subjectToken}`);
+
+          const exchangeBody = new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
+            subject_token: subjectToken,
+            subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+          });
+          const exchangeResponse = await fetch("https://auth.yandex.cloud/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: exchangeBody
+          });
+          const exchangeData = await exchangeResponse.json().catch(() => ({}));
+          if (!exchangeResponse.ok || !exchangeData.access_token) {
+            fail(`Yandex Cloud token exchange failed: HTTP ${exchangeResponse.status}; ${exchangeData.error_description || exchangeData.error || "unknown error"}`);
+          }
+          const iamToken = exchangeData.access_token;
+          console.log(`::add-mask::${iamToken}`);
+
+          const headers = {
+            Authorization: `Bearer ${iamToken}`,
+            "Content-Type": "application/json"
+          };
+          async function request(url, method = "GET", body) {
+            const response = await fetch(url, {
+              method,
+              headers,
+              ...(body === undefined ? {} : { body: JSON.stringify(body) })
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              fail(`Yandex Cloud API ${response.status}: ${data.message || data.error?.message || data.error || response.statusText}`);
+            }
+            return data;
+          }
+          async function waitForOperation(operation, label) {
+            if (!operation?.id) fail(`${label}: no operation ID returned.`);
+            for (let attempt = 0; attempt < 60; attempt++) {
+              if (operation.done) {
+                if (operation.error) fail(`${label} failed: ${operation.error.message || JSON.stringify(operation.error)}`);
+                return operation.response || {};
+              }
+              await pause(2000);
+              operation = await request(
+                `https://operation.api.cloud.yandex.net/operations/${encodeURIComponent(operation.id)}`
+              );
+            }
+            fail(`${label}: timed out waiting for operation.`);
+          }
+
+          const functionId = process.env.YC_FUNCTION_ID;
+          const gatewayName = process.env.YC_GATEWAY_NAME;
+          const gatewayServiceAccount = process.env.YC_GATEWAY_SERVICE_ACCOUNT_ID;
+          const folderId = process.env.YC_FOLDER_ID;
+
+          const openapi = {
+            openapi: "3.0.0",
+            info: {
+              title: "TapeStudio Leads API",
+              version: "1.0.0",
+              description: "Health check and public lead intake."
+            },
+            servers: [{ url: "/" }],
+            paths: {
+              "/health": {
+                get: {
+                  operationId: "health",
+                  responses: {
+                    "200": { description: "YDB health check passed." },
+                    "503": { description: "YDB unavailable." }
+                  },
+                  "x-yc-apigateway-integration": {
+                    type: "cloud_functions",
+                    function_id: functionId,
+                    tag: "$latest",
+                    service_account_id: gatewayServiceAccount,
+                    payload_format_version: "1.0"
+                  }
+                },
+                options: {
+                  operationId: "healthCors",
+                  responses: { "204": { description: "CORS preflight." } },
+                  "x-yc-apigateway-integration": {
+                    type: "cloud_functions",
+                    function_id: functionId,
+                    tag: "$latest",
+                    service_account_id: gatewayServiceAccount,
+                    payload_format_version: "1.0"
+                  }
+                }
+              },
+              "/leads": {
+                post: {
+                  operationId: "createLead",
+                  requestBody: {
+                    required: true,
+                    content: {
+                      "application/json": {
+                        schema: {
+                          type: "object",
+                          required: ["name", "service", "channel", "contact", "consent"],
+                          properties: {
+                            name: { type: "string", maxLength: 80 },
+                            business: { type: "string", maxLength: 120 },
+                            businessType: { type: "string", maxLength: 60 },
+                            service: { type: "string", maxLength: 60 },
+                            channel: { type: "string", enum: ["WhatsApp", "Telegram", "Телефон", "Email"] },
+                            contact: { type: "string", maxLength: 160 },
+                            message: { type: "string", maxLength: 1200 },
+                            consent: { type: "boolean" },
+                            website: { type: "string", maxLength: 200 }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  responses: {
+                    "201": { description: "Lead accepted." },
+                    "400": { description: "Validation error." },
+                    "413": { description: "Request too large." },
+                    "500": { description: "Internal error." }
+                  },
+                  "x-yc-apigateway-integration": {
+                    type: "cloud_functions",
+                    function_id: functionId,
+                    tag: "$latest",
+                    service_account_id: gatewayServiceAccount,
+                    payload_format_version: "1.0"
+                  }
+                },
+                options: {
+                  operationId: "leadsCors",
+                  responses: { "204": { description: "CORS preflight." } },
+                  "x-yc-apigateway-integration": {
+                    type: "cloud_functions",
+                    function_id: functionId,
+                    tag: "$latest",
+                    service_account_id: gatewayServiceAccount,
+                    payload_format_version: "1.0"
+                  }
+                }
+              }
+            }
+          };
+
+          const list = await request(
+            `https://serverless-apigateway.api.cloud.yandex.net/apigateways/v1/apigateways?folderId=${encodeURIComponent(folderId)}&pageSize=100`
+          );
+          const existing = (list.apiGateways || []).find(item => item.name === gatewayName);
+          if (existing) {
+            console.log(`API Gateway already exists: ${existing.id}; name: ${gatewayName}; domain: ${existing.domain || "see gateway details"}.`);
+            console.log("No update was made to the existing gateway specification.");
+          } else {
+            const operation = await request(
+              "https://serverless-apigateway.api.cloud.yandex.net/apigateways/v1/apigateways",
+              "POST",
+              {
+                folderId,
+                name: gatewayName,
+                description: process.env.YC_GATEWAY_DESCRIPTION,
+                labels: { project: "tapestudio-site", component: "leads-api", environment: "production" },
+                openapiSpec: JSON.stringify(openapi),
+                logOptions: { folderId, minLevel: "INFO" },
+                executionTimeout: "10s"
+              }
+            );
+            const gateway = await waitForOperation(operation, "API Gateway creation");
+            const gatewayId = gateway.id || operation.metadata?.apiGatewayId;
+            if (!gatewayId) fail("API Gateway was created but the resource ID was not returned.");
+            console.log(`PASS: API Gateway created. ID: ${gatewayId}; domain: ${gateway.domain || "check the gateway resource"}.`);
+            console.log(`Function integration uses runtime service account ${gatewayServiceAccount}; grant functions.functionInvoker on the function if not inherited.`);
+          }
+          NODE
