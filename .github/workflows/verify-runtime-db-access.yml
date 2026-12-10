@@ -76,7 +76,7 @@ jobs:
 
           const publicJs = await getText(`${base}/app.js?v=20261210-api-prep`, "public JavaScript");
           if (!publicJs.includes("LEADS_INTAKE_ENABLED = false")
-            || !publicJs.includes('fetch(API_BASE + "/leads")')
+            || !publicJs.includes('fetch(API_BASE + "/leads",')
             || !publicJs.includes("данные не отправлены")) {
             fail("Public form must be wired for API but disabled before approval.");
           }
