@@ -269,7 +269,7 @@ UPSERT INTO leads (
     $message: TypedValues.utf8(values.message),
     $status: TypedValues.utf8("new"),
     $admin_notes: TypedValues.utf8(""),
-    $consent_version: TypedValues.utf8(CONSENT_VERSION),
+    $consent_version: TypedValues.utf8(values.consent_version || CONSENT_VERSION),
     $consent_at: TypedValues.utf8(values.consent_at),
     $created_at: TypedValues.utf8(values.created_at),
     $updated_at: TypedValues.utf8(values.updated_at)
@@ -673,44 +673,59 @@ async function deleteStaleStorageTestRecords() {
   const driver = await getDriver();
   const query = [
     "DECLARE $business_type AS Utf8;",
-    "DECLARE $consent_version AS Utf8;",
+    "DECLARE $business_name AS Utf8;",
     "DELETE FROM leads",
-    "WHERE business_type = $business_type AND consent_version = $consent_version;"
+    "WHERE business_type = $business_type AND business_name = $business_name;"
   ].join("\n");
   await driver.tableClient.withSession(session => session.executeQuery(query, {
     $business_type: TypedValues.utf8("internal-test"),
-    $consent_version: TypedValues.utf8("internal-test-no-personal-data")
+    $business_name: TypedValues.utf8("Synthetic internal test — no customer")
   }));
 }
 
 async function runStorageRoundTripTest() {
   const id = crypto.randomUUID();
-  const now = new Date().toISOString();
-  const testRecord = {
-    id,
-    name: "TapeStudio automated storage test",
+  const secondId = crypto.randomUUID();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const searchToken = "TSTEST-" + id.slice(0, 8).toUpperCase();
+  const baseRecord = {
+    name: "TapeStudio automated storage test " + searchToken,
     business_name: "Synthetic internal test — no customer",
     business_type: "internal-test",
     service: "storage-roundtrip",
     channel: "Telegram",
     contact: "not-a-real-contact",
-    message: "Synthetic record. It must be deleted by the same test.",
+    message: "Synthetic record. No customer data.",
     consent_version: "internal-test-no-personal-data",
-    consent_at: now,
-    created_at: now,
-    updated_at: now
+    consent_at: nowIso,
+    created_at: nowIso,
+    updated_at: nowIso
+  };
+  const testRecord = { ...baseRecord, id };
+  const secondRecordTime = new Date(now.getTime() + 1000).toISOString();
+  const secondRecord = {
+    ...baseRecord,
+    id: secondId,
+    name: baseRecord.name + " second page",
+    contact: "not-a-real-contact-second",
+    created_at: secondRecordTime,
+    updated_at: secondRecordTime
   };
 
   let writePassed = false;
   let readPassed = false;
   let listPassed = false;
+  let paginationPassed = false;
+  let searchPassed = false;
+  let statsPassed = false;
   let updatePassed = false;
   let rereadPassed = false;
   let sessionCreatePassed = false;
   let sessionVerifyPassed = false;
   let sessionRevokePassed = false;
   let persistentRateLimitPassed = false;
-  let recordAttempted = false;
+  const attemptedLeadIds = [];
   let sessionToken = "";
   let sessionTokenHash = "";
   let rateLimitIpHash = "";
@@ -723,8 +738,10 @@ async function runStorageRoundTripTest() {
     await deleteStaleStorageTestRecords();
 
     stage = "insert-lead";
-    recordAttempted = true;
+    attemptedLeadIds.push(id);
     await insertLead(testRecord);
+    attemptedLeadIds.push(secondId);
+    await insertLead(secondRecord);
     writePassed = true;
 
     stage = "read-inserted-lead";
@@ -732,17 +749,36 @@ async function runStorageRoundTripTest() {
     if (!created) throw new Error("Inserted test record was not returned by YDB.");
     if (created.name !== testRecord.name || created.contact !== testRecord.contact
       || created.businessName !== testRecord.business_name
-      || created.status !== "new") {
+      || created.status !== "new"
+      || created.consentVersion !== testRecord.consent_version) {
       throw new Error("Read-back did not match the inserted test record.");
     }
     readPassed = true;
 
     stage = "list-admin-leads";
-    const listed = await listAdminLeads("");
-    if (!listed.some(lead => lead.id === id)) {
-      throw new Error("Admin list query did not return the inserted test record.");
+    const firstPage = await listAdminLeads("", "Telegram", searchToken.toLocaleLowerCase("ru-RU"), "", 1);
+    if (firstPage.leads.length !== 1 || !firstPage.nextCursor
+      || firstPage.leads[0].id !== secondId) {
+      throw new Error("First CRM page did not return the newest matching synthetic record and next cursor.");
     }
     listPassed = true;
+    searchPassed = true;
+
+    stage = "list-admin-leads-page-two";
+    const secondPage = await listAdminLeads("", "Telegram", searchToken.toLocaleLowerCase("ru-RU"), firstPage.nextCursor, 1);
+    if (secondPage.leads.length !== 1 || secondPage.nextCursor
+      || secondPage.leads[0].id !== id
+      || secondPage.leads[0].id === firstPage.leads[0].id) {
+      throw new Error("Second CRM page did not return the remaining synthetic record exactly once.");
+    }
+    paginationPassed = true;
+
+    stage = "admin-lead-global-stats";
+    const stats = await getAdminLeadStats();
+    if (!stats || stats.total < 2 || stats.new < 2) {
+      throw new Error("Global CRM statistics did not include both new synthetic test records.");
+    }
+    statsPassed = true;
 
     stage = "update-lead";
     const note = "SELF-TEST " + id;
@@ -821,6 +857,9 @@ async function runStorageRoundTripTest() {
         write: writePassed,
         read: readPassed,
         admin_list: listPassed,
+        pagination: paginationPassed,
+        search: searchPassed,
+        global_stats: statsPassed,
         update: updatePassed,
         reread: rereadPassed,
         session_create: sessionCreatePassed,
@@ -867,11 +906,11 @@ async function runStorageRoundTripTest() {
         throw error;
       }
     }
-    if (recordAttempted) {
+    for (const leadId of attemptedLeadIds) {
       try {
         stage = "cleanup-test-lead";
-        await deleteLeadById(id);
-        const remaining = await readLeadById(id);
+        await deleteLeadById(leadId);
+        const remaining = await readLeadById(leadId);
         if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
       } catch (error) {
         error.storageSelfTestStage = "cleanup-test-lead";
