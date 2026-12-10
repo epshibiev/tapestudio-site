@@ -1,0 +1,119 @@
+name: TapeStudio — verify runtime YDB access
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/verify-runtime-db-access.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
+  YC_DATABASE_ID: etno1mnmqpvtepa47vhk
+  YC_RUNTIME_SERVICE_ACCOUNT_ID: ajenkuij4rdphenga9do
+  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_GITHUB_AUDIENCE: https://github.com/epshibiev
+
+jobs:
+  verify-runtime-access:
+    name: Check runtime service account role on the production database
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install Yandex Cloud CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSL https://storage.yandexcloud.net/yandexcloud-yc/install.sh | bash
+          test -x "$HOME/yandex-cloud/bin/yc"
+          "$HOME/yandex-cloud/bin/yc" version
+
+      - name: Read database access bindings using a temporary OIDC token
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const fail = (message) => {
+            console.error(message);
+            process.exit(1);
+          };
+
+          const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+          const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+          if (!requestUrl || !requestToken) fail("GitHub OIDC environment is missing.");
+
+          const oidcUrl = new URL(requestUrl);
+          oidcUrl.searchParams.set("audience", process.env.YC_GITHUB_AUDIENCE);
+          const oidcResponse = await fetch(oidcUrl, {
+            headers: { Authorization: `Bearer ${requestToken}` }
+          });
+          if (!oidcResponse.ok) fail(`GitHub OIDC request failed: HTTP ${oidcResponse.status}`);
+
+          const subjectToken = (await oidcResponse.json()).value;
+          if (!subjectToken) fail("GitHub did not return an OIDC token.");
+          console.log(`::add-mask::${subjectToken}`);
+
+          const exchangeBody = new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
+            subject_token: subjectToken,
+            subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
+          });
+          const exchangeResponse = await fetch("https://auth.yandex.cloud/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: exchangeBody
+          });
+          const exchangeData = await exchangeResponse.json().catch(() => ({}));
+          if (!exchangeResponse.ok || !exchangeData.access_token) {
+            fail(`Yandex Cloud token exchange failed: HTTP ${exchangeResponse.status}; ${exchangeData.error_description || exchangeData.error || "unknown error"}`);
+          }
+
+          const iamToken = exchangeData.access_token;
+          console.log(`::add-mask::${iamToken}`);
+
+          const { spawnSync } = await import("node:child_process");
+          const cli = `${process.env.HOME}/yandex-cloud/bin/yc`;
+          const result = spawnSync(cli, [
+            "--token", iamToken,
+            "--format", "json",
+            "--no-pager",
+            "ydb", "database", "list-access-bindings",
+            "--id", process.env.YC_DATABASE_ID
+          ], { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 });
+
+          if (result.status !== 0) {
+            const detail = (result.stderr || result.stdout || "YC CLI command failed").trim();
+            fail(`Could not read YDB access bindings: ${detail.slice(0, 1200)}`);
+          }
+
+          let payload;
+          try {
+            payload = JSON.parse(result.stdout);
+          } catch {
+            fail("Yandex Cloud CLI returned data that was not valid JSON.");
+          }
+
+          const bindings = payload.accessBindings || payload.access_bindings || payload.bindings || [];
+          const matchingRoles = bindings
+            .filter(binding => binding.subject?.type === "serviceAccount"
+              && binding.subject?.id === process.env.YC_RUNTIME_SERVICE_ACCOUNT_ID)
+            .map(binding => binding.roleId || binding.role_id)
+            .filter(Boolean);
+
+          console.log(`Database access bindings read successfully. Total bindings: ${bindings.length}.`);
+          if (matchingRoles.includes("ydb.editor")) {
+            console.log("PASS: sa-tapestudio-runtime has ydb.editor on tapestudio-leads.");
+            console.log(`Other roles on this service account: ${matchingRoles.filter(role => role !== "ydb.editor").join(", ") || "none"}.`);
+          } else {
+            console.log("MISSING: sa-tapestudio-runtime does not have ydb.editor on tapestudio-leads.");
+            console.log(`Current roles on this service account: ${matchingRoles.join(", ") || "none"}.`);
+            console.log("No cloud permissions were changed by this check.");
+            process.exit(2);
+          }
+          NODE
