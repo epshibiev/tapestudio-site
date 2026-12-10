@@ -249,6 +249,9 @@ jobs:
             || selfTest.checks?.admin_list !== true
             || selfTest.checks?.update !== true
             || selfTest.checks?.reread !== true
+            || selfTest.checks?.session_create !== true
+            || selfTest.checks?.session_verify !== true
+            || selfTest.checks?.session_revoke !== true
             || selfTest.cleanup !== "completed") {
             fail(`YDB storage round-trip returned an incomplete result: ${JSON.stringify(selfTest)}`);
           }
