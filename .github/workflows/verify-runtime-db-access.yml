@@ -378,6 +378,22 @@ jobs:
           }
           console.log("PASS: destructive lead endpoint rejects requests without a valid admin session.");
 
+          const deletePreflight = await fetch(`${process.env.YC_API_GATEWAY_URL}/admin/leads/00000000-0000-4000-8000-000000000000`, {
+            method: "OPTIONS",
+            headers: {
+              Origin: "https://epshibiev.github.io",
+              "Access-Control-Request-Method": "DELETE",
+              "Access-Control-Request-Headers": "authorization"
+            },
+            signal: AbortSignal.timeout(15000)
+          });
+          const allowedMethods = deletePreflight.headers.get("access-control-allow-methods") || "";
+          const allowedHeaders = deletePreflight.headers.get("access-control-allow-headers") || "";
+          if (deletePreflight.status !== 204 || !allowedMethods.includes("DELETE") || !allowedHeaders.toLowerCase().includes("authorization")) {
+            fail(`DELETE CORS preflight failed: HTTP ${deletePreflight.status}; methods=${allowedMethods}; headers=${allowedHeaders}.`);
+          }
+          console.log("PASS: browser CORS preflight explicitly permits authenticated DELETE from the TapeStudio origin.");
+
           const leadResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/leads`, {
             method: "POST",
             headers: {
