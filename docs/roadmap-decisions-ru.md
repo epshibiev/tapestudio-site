@@ -84,3 +84,14 @@
 - Пример GitHub Actions + Yandex OIDC: https://yandex.cloud/en/docs/iam/tutorials/wlif-github-integration
 - Object Storage static hosting: https://yandex.cloud/ru/docs/storage/concepts/hosting
 - Custom domain для Object Storage: https://yandex.cloud/en/docs/storage/operations/hosting/own-domain
+
+
+## 10. Уточнённая модель IAM для GitHub Actions
+- Проверенный OIDC обмен: GitHub Actions получил временный IAM-токен Yandex Cloud; токен и ключи не сохраняются в репозитории и не печатаются в логах.
+- Фактический GitHub subject для main: `repo:epshibiev@319882955/tapestudio-site@1491085172:ref:refs/heads/main`. При создании новой федеративной привязки использовать именно фактический subject из OIDC claims, а не старый синтаксис без immutable IDs.
+- `sa-tapestudio-deploy` — только для CI/CD, не для выполнения приложения.
+- `functions.editor` на каталоге `tapestudio-site` покрывает управление Cloud Functions и API Gateway; отдельная `api-gateway.editor` не требуется.
+- Для создания и управления YDB базой/схемой deployer потребуется `ydb.editor` в отдельном каталоге TapeStudio.
+- Для создания бакета и управления объектами/static website hosting deployer потребуется `storage.editor` в отдельном каталоге TapeStudio. Не выдавать примитивный `editor` на облако.
+- В дальнейшем создать отдельный `sa-tapestudio-runtime` для выполнения Cloud Functions. Дать ему доступ только к конкретной YDB базе через роль на уровне базы; не смешивать runtime credentials с deployment credentials. Deployer получит `iam.serviceAccounts.user` на runtime SA, если это потребуется при создании/обновлении функции с указанным runtime account.
+- После проверки ролей в каталоге TapeStudio убрать старую роль `functions.editor` с `sa-tapestudio-deploy` в каталоге `default`, чтобы не оставлять доступ к старым проектам.
