@@ -263,3 +263,39 @@
 ### Решение по следующему этапу
 - Функциональную основу сайта/API/CRM и текущий механизм резервирования можно считать проверенными в объёме фактически выполненных тестов.
 - Визуальный дизайн — отдельный следующий этап. Перечисленные выше data-residency, bucket isolation, key custody и юридические пункты остаются production-блокерами, даже если дизайн будет завершён.
+
+
+## 19. Актуальное состояние production-защиты и блокеры IAM (10 декабря 2026)
+
+Этот раздел — актуальный итог после переноса сайта на Yandex Object Storage и отключения GitHub-runner backup. Более ранние пункты об активном GitHub backup, TAPESTUDIO_BACKUP_ENCRYPTION_KEY и тестировании restore в GitHub runner являются историческими и больше не описывают рабочую конфигурацию.
+
+### Что уже выполнено
+- Публичные статические файлы сайта опубликованы в Yandex Object Storage bucket tapestudio-site-web-1491085172; кандидат production origin: https://tapestudio-site-web-1491085172.website.yandexcloud.net. Проверены все семь файлов по HTTPS, публичное чтение объектов работает, листинг бакета закрыт.
+- API CORS переключён на новый Yandex origin. Runtime smoke подтвердил API health, YDB connection, 401 для неправильного пароля, 401 для неавторизованной выдачи CRM и DELETE, CORS preflight и выключенный публичный приём.
+- Backend self-test успешно прошёл синтетический CRUD/session/rate-limit workflow после исправления тестового Origin.
+- Убраны внешние Google Fonts preload/stylesheet imports и внешние tracking/analytics imports. CI точно проверяет отсутствие известных внешних font/analytics endpoints.
+- Согласие и политика теперь являются отдельными файлами consent.html и privacy.html; checkbox формы ссылается на оба документа. Backend сохраняет версию consent-draft-1.0.
+- Созданы отдельный закрытый Object Storage bucket tapestudio-backups-1491085172 и изолированная YDB tapestudio-restore-test в ru-central1. Anonymous read/list/config read отключены. Lifecycle правила настраиваются отдельно от бакета сайта.
+- Старые GitHub-runner workflows для экспорта заявок и restore заменены на fail-closed; скрипты, которые выгружали заявки на GitHub-hosted runner, удалены.
+- Подготовлены Cloud Function исходники backend/backup-functions/index.js, package metadata и workflow .github/workflows/deploy-backup-functions.yml. Источник проверяется Node.js syntax check; сама функция пока не развернута.
+- Добавлена документация с точными ручными IAM шагами: docs/YANDEX-CLOUD-MANUAL-IAM-SETUP-RU.md.
+
+### Что ещё не выполнено и почему
+- Deploy service account aje3njra495oeq13rr02 не имеет iam.serviceAccounts.admin в каталоге и получает HTTP 403 при попытке создать сервисные аккаунты. В каталоге обнаружен только sa-tapestudio-runtime, который уже имеет права записи на production YDB. Его нельзя использовать для резервирования.
+- Deployment identity получает HTTP 403 при чтении Lockbox. Поэтому секрет шифрования и его активная версия пока не созданы/не подтверждены; backup function не может быть безопасно развернута без Lockbox.
+- Обязательное разделение сервисных аккаунтов не завершено: backup, restore и timer accounts должны быть созданы владельцем и получить только узкие ресурсные роли из manual setup guide.
+- Версионирование отдельного backup bucket пока не включено (HTTP 403). В Yandex Object Storage включение версионирования необратимо в смысле отключения; его может включить владелец бакета. До его включения резервное хранение защищено отдельным приватным bucket, но ещё не защищено историей версий от случайного удаления объектов.
+- Независимая backup/restore функция и ежедневный Timer Trigger пока не развернуты. Старые внешние workflows уже отключены, поэтому сейчас нет ежедневного application-level экспорта заявок в отдельный bucket. Системное ежедневное резервирование YDB с TTL 7 дней остаётся настроенным, но ранее ydb backup list не показывал READY-снимок — расписание не равно подтверждённой копии.
+- Сроки автоматической очистки заявок в самой production YDB ещё не реализованы. Lifecycle backup-bucket не удаляет исходные строки CRM. Перед включением формы требуется job/server-side policy для удаления/обезличивания записей по утверждённому сроку.
+- В политике и согласии всё ещё не заполнены личные/регистрационные реквизиты оператора и контакт. Необходимо определить применимое правовое основание и уведомить РКН до начала автоматизированной обработки, если конкретное исключение не применяется. Не подставлять вымышленные реквизиты.
+
+### Точные следующие действия владельца каталога
+- Создать sa-tapestudio-backup, sa-tapestudio-restore и sa-tapestudio-backup-trigger в каталоге b1g8s1i4ajvij4epi06n.
+- Назначить роли на уровне конкретных ресурсов: backup SA — ydb.viewer на production DB, storage.uploader на backup bucket, lockbox.payloadViewer на один секрет; restore SA — ydb.editor только на restore DB, storage.viewer на backup bucket и lockbox.payloadViewer на тот же секрет; timer SA — functions.functionInvoker на backup function.
+- Разрешить deployment identity aje3njra495oeq13rr02 использовать эти три аккаунта ролью iam.serviceAccounts.user на каждом service account. Не выдавать deployment identity доступ к payload Lockbox.
+- Создать Lockbox secret tapestudio-backup-encryption с записью backup-key, дать payloadViewer только двум runtime account и внести в GitHub Actions Variables только ID секрета и ID активной версии — не значение ключа.
+- Включить версионирование бакета tapestudio-backups-1491085172; затем запустить workflow проверки инфраструктуры и workflow deploy/test backup functions.
+- До production проверить: ежедневный timer; синтетическую зашифрованную копию внутри Yandex Cloud; восстановление непустого архива в тестовую БД; сверку всех полей; удаление тестовой таблицы; фактическое размещение бакета в ru-central1; сроки удаления current/noncurrent backup versions.
+- Заполнить юридические сведения оператора, утвердить отдельное согласие/политику, проверить уведомление РКН/исключение, фактического обработчика Yandex Cloud, договор поручения и процедуру уничтожения данных.
+
+**Production lead intake remains disabled.** LEADS_INTAKE_ENABLED=false, PUBLIC_LEADS_ENABLED=false. До закрытия IAM, Lockbox, versioning, backup/restore, retention и юридических блокеров форму не включать. Дизайн не должен изменять эти защитные ограничения.
