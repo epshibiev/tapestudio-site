@@ -24,7 +24,7 @@ env:
   YC_FUNCTION_NAME: tapestudio-api
   YC_DATABASE_ENDPOINT: grpcs://ydb.serverless.yandexcloud.net:2135
   YC_DATABASE_PATH: /ru-central1/b1gpv87lutckv2a3psk7/etno1mnmqpvtepa47vhk
-  YC_ALLOWED_ORIGINS: https://epshibiev.github.io
+  YC_ALLOWED_ORIGINS: https://tapestudio-site-web-1491085172.website.yandexcloud.net
   YC_API_GATEWAY_URL: https://d5d7lbt2ivjq9m0mo5g7.g4vq2kuy.apigw.yandexcloud.net
 
 jobs:
