@@ -12,6 +12,7 @@ const {
 
 const TABLE_NAME = "leads";
 const SESSIONS_TABLE = "admin_sessions";
+const LOGIN_ATTEMPTS_TABLE = "admin_login_attempts";
 const CONSENT_VERSION = "privacy-draft-0.1";
 const MAX_BODY_BYTES = 8 * 1024;
 const ALLOWED_CHANNELS = new Set(["WhatsApp", "Telegram", "Телефон", "Email"]);
@@ -19,7 +20,6 @@ const ALLOWED_STATUSES = new Set(["new", "in_progress", "waiting", "done", "arch
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 10;
-const loginAttempts = new Map();
 
 let driverPromise;
 let schemaPromise;
@@ -136,6 +136,19 @@ async function ensureSchema() {
             new LeadsTableDescription()
               .withTextColumns(["token_hash", "created_at", "expires_at"])
               .withPrimaryKey("token_hash")
+          );
+        } catch (error) {
+          const message = String(error && error.message || error);
+          if (!/already exists|scheme[_ ]error/i.test(message)) {
+            throw error;
+          }
+        }
+        try {
+          await session.createTable(
+            LOGIN_ATTEMPTS_TABLE,
+            new LeadsTableDescription()
+              .withTextColumns(["ip_hash", "window_start", "attempts", "blocked_until", "updated_at"])
+              .withPrimaryKey("ip_hash")
           );
         } catch (error) {
           const message = String(error && error.message || error);
@@ -405,29 +418,83 @@ function originAllowed(origin) {
     .includes(origin);
 }
 
-function checkLoginLimit(event) {
+async function checkLoginLimit(event) {
   const sourceIp = String(
     event && event.requestContext && (
       event.requestContext.identity?.sourceIp
       || event.requestContext.http?.sourceIp
     ) || "unknown"
   );
-  const key = crypto.createHash("sha256").update(sourceIp).digest("hex");
-  const now = Date.now();
-  const current = loginAttempts.get(key) || [];
-  const recent = current.filter(timestamp => now - timestamp < LOGIN_WINDOW_MS);
-  if (recent.length >= LOGIN_MAX_ATTEMPTS) {
-    loginAttempts.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  loginAttempts.set(key, recent);
-  if (loginAttempts.size > 2000) {
-    for (const [entryKey, timestamps] of loginAttempts.entries()) {
-      if (!timestamps.some(timestamp => now - timestamp < LOGIN_WINDOW_MS)) loginAttempts.delete(entryKey);
+  const ipHash = crypto.createHash("sha256").update(sourceIp).digest("hex");
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const cutoffIso = new Date(now.getTime() - LOGIN_WINDOW_MS).toISOString();
+  const blockedUntil = new Date(now.getTime() + LOGIN_WINDOW_MS).toISOString();
+
+  await ensureSchema();
+
+  const existing = await queryNative(
+    "DECLARE $ip_hash AS Utf8; SELECT ip_hash FROM admin_login_attempts WHERE ip_hash = $ip_hash LIMIT 1;",
+    { $ip_hash: TypedValues.utf8(ipHash) }
+  );
+
+  if (!existing.length) {
+    try {
+      await queryNative(
+        [
+          "DECLARE $ip_hash AS Utf8;",
+          "DECLARE $now AS Utf8;",
+          "INSERT INTO admin_login_attempts (ip_hash, window_start, attempts, blocked_until, updated_at)",
+          "VALUES ($ip_hash, $now, \"0\", \"\", $now);"
+        ].join("\n"),
+        {
+          $ip_hash: TypedValues.utf8(ipHash),
+          $now: TypedValues.utf8(nowIso)
+        }
+      );
+    } catch (error) {
+      // A concurrent first request may have created this primary-key row.
+      if (!/already exists|duplicate|key.*exist|precondition/i.test(String(error && error.message || error))) {
+        throw error;
+      }
     }
   }
-  return true;
+
+  await queryNative(
+    [
+      "DECLARE $ip_hash AS Utf8;",
+      "DECLARE $cutoff AS Utf8;",
+      "DECLARE $now AS Utf8;",
+      "DECLARE $blocked_until AS Utf8;",
+      "DECLARE $max_attempts AS Uint64;",
+      "UPDATE admin_login_attempts",
+      "SET",
+      "  window_start = IF(window_start < $cutoff, $now, window_start),",
+      "  attempts = CAST(IF(window_start < $cutoff, 1, CAST(attempts AS Uint64) + 1) AS Utf8),",
+      "  blocked_until = IF(window_start < $cutoff, \"\", IF(CAST(attempts AS Uint64) + 1 > $max_attempts, $blocked_until, blocked_until)),",
+      "  updated_at = $now",
+      "WHERE ip_hash = $ip_hash;"
+    ].join("\n"),
+    {
+      $ip_hash: TypedValues.utf8(ipHash),
+      $cutoff: TypedValues.utf8(cutoffIso),
+      $now: TypedValues.utf8(nowIso),
+      $blocked_until: TypedValues.utf8(blockedUntil),
+      $max_attempts: TypedValues.uint64(LOGIN_MAX_ATTEMPTS)
+    }
+  );
+
+  const rows = await queryNative(
+    "DECLARE $ip_hash AS Utf8; SELECT attempts, blocked_until FROM admin_login_attempts WHERE ip_hash = $ip_hash LIMIT 1;",
+    { $ip_hash: TypedValues.utf8(ipHash) }
+  );
+  if (!rows.length) {
+    throw new Error("Persistent administrator login limit row is missing after update.");
+  }
+
+  const attempts = Number(rows[0].attempts || 0);
+  const blockedAt = rows[0].blockedUntil ? Date.parse(rows[0].blockedUntil) : 0;
+  return attempts <= LOGIN_MAX_ATTEMPTS && !(Number.isFinite(blockedAt) && blockedAt > Date.now());
 }
 
 async function listAdminLeads(status) {
@@ -806,7 +873,7 @@ exports.handler = async function handler(event) {
       if (!settings) {
         return jsonResponse(503, { ok: false, error: "Административный доступ ещё не настроен." }, origin);
       }
-      if (!checkLoginLimit(event)) {
+      if (!(await checkLoginLimit(event))) {
         return jsonResponse(429, { ok: false, error: "Слишком много попыток. Попробуйте позже." }, origin);
       }
       const input = readBody(event);
