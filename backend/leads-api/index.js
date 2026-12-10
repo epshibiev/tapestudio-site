@@ -504,8 +504,6 @@ async function deleteStaleStorageTestRecords() {
 }
 
 async function runStorageRoundTripTest() {
-  await ensureSchema();
-  await deleteStaleStorageTestRecords();
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const testRecord = {
@@ -523,18 +521,23 @@ async function runStorageRoundTripTest() {
     updated_at: now
   };
 
-  let inserted = false;
   let writePassed = false;
   let readPassed = false;
+  let listPassed = false;
   let updatePassed = false;
   let rereadPassed = false;
-  let deletePassed = false;
+  let recordAttempted = false;
   let stage = "ensure-schema";
 
   try {
+    await ensureSchema();
+
+    stage = "cleanup-stale-test-records";
+    await deleteStaleStorageTestRecords();
+
     stage = "insert-lead";
+    recordAttempted = true;
     await insertLead(testRecord);
-    inserted = true;
     writePassed = true;
 
     stage = "read-inserted-lead";
@@ -546,6 +549,13 @@ async function runStorageRoundTripTest() {
       throw new Error("Read-back did not match the inserted test record.");
     }
     readPassed = true;
+
+    stage = "list-admin-leads";
+    const listed = await listAdminLeads("");
+    if (!listed.some(lead => lead.id === id)) {
+      throw new Error("Admin list query did not return the inserted test record.");
+    }
+    listPassed = true;
 
     stage = "update-lead";
     const note = "SELF-TEST " + id;
@@ -565,6 +575,7 @@ async function runStorageRoundTripTest() {
       checks: {
         write: writePassed,
         read: readPassed,
+        admin_list: listPassed,
         update: updatePassed,
         reread: rereadPassed
       },
@@ -574,15 +585,16 @@ async function runStorageRoundTripTest() {
     error.storageSelfTestStage = stage;
     throw error;
   } finally {
-    stage = "cleanup-test-lead";
-    try {
-      await deleteLeadById(id);
-      const remaining = await readLeadById(id);
-      if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
-      deletePassed = true;
-    } catch (error) {
-      error.storageSelfTestStage = "cleanup-test-lead";
-      throw error;
+    if (recordAttempted) {
+      try {
+        stage = "cleanup-test-lead";
+        await deleteLeadById(id);
+        const remaining = await readLeadById(id);
+        if (remaining) throw new Error("Synthetic self-test record remained in the leads table after cleanup.");
+      } catch (error) {
+        error.storageSelfTestStage = "cleanup-test-lead";
+        throw error;
+      }
     }
   }
 }
