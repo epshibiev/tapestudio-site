@@ -177,19 +177,22 @@ function rowsEqual(expected, actual) {
 }
 
 async function upsertRows(sql, rows) {
-  for (let offset = 0; offset < rows.length; offset += BATCH_SIZE) {
-    const batch = rows.slice(offset, offset + BATCH_SIZE);
+  for (const row of rows) {
     await sql`
-      UPSERT INTO leads_restore_verification
-      SELECT
+      UPSERT INTO leads_restore_verification (
         id, name, business_name, business_type, service, channel, contact,
         message, status, admin_notes, consent_version, consent_at,
         created_at, updated_at
-      FROM AS_TABLE(${batch})
+      )
+      VALUES (
+        ${row.id}, ${row.name}, ${row.business_name}, ${row.business_type},
+        ${row.service}, ${row.channel}, ${row.contact}, ${row.message},
+        ${row.status}, ${row.admin_notes}, ${row.consent_version},
+        ${row.consent_at}, ${row.created_at}, ${row.updated_at}
+      )
     `;
   }
 }
-
 async function readAllRows(sql) {
   const [rows] = await sql`
     SELECT
