@@ -24,6 +24,29 @@ jobs:
           node --check admin.js
           node --check backend/backup-functions/index.js
           node -e "JSON.parse(require('node:fs').readFileSync('backend/backup-functions/package.json', 'utf8'))"
+      - name: Validate Yandex backup workflow YAML
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/yaml-validator"
+          npm install --prefix "$RUNNER_TEMP/yaml-validator" --no-save --no-package-lock --no-audit --no-fund yaml
+          NODE_PATH="$RUNNER_TEMP/yaml-validator/node_modules" node <<'NODE'
+          const fs = require("node:fs");
+          const yaml = require("yaml");
+          const file = ".github/workflows/provision-backup-infra.yml";
+          const source = fs.readFileSync(file, "utf8");
+          try {
+            const parsed = yaml.parse(source, { uniqueKeys: true });
+            if (!parsed || typeof parsed !== "object" || !parsed.jobs || !parsed.jobs.verify) {
+              throw new Error("Expected jobs.verify is missing.");
+            }
+            console.log("PASS: " + file + " parses as YAML and contains jobs.verify.");
+          } catch (error) {
+            console.error("YAML validation failed for " + file + ": " + error.message);
+            process.exit(1);
+          }
+          NODE
+
       - name: Validate required page elements and paths
         run: |
           python - <<'PY'
