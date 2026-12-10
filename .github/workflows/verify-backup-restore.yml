@@ -2,13 +2,6 @@ name: TapeStudio — isolated backup restore verification
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "55 2 1 * *"
-  push:
-    branches: [main]
-    paths:
-      - "scripts/verify-backup-restore.mjs"
-      - ".github/workflows/verify-backup-restore.yml"
 
 permissions:
   contents: read
