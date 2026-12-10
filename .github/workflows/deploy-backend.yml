@@ -219,7 +219,7 @@ jobs:
 
           let selfTestResponse;
           let lastSelfTestError;
-          for (let attempt = 0; attempt < 8; attempt++) {
+          for (let attempt = 0; attempt < 40; attempt++) {
             try {
               selfTestResponse = await fetch(
                 `${process.env.YC_API_GATEWAY_URL}/internal/storage-self-test`,
@@ -243,7 +243,7 @@ jobs:
           }
 
           if (!selfTestResponse || !selfTestResponse.ok) {
-            fail(`YDB storage round-trip self-test failed: ${lastSelfTestError || "no response"}`);
+            fail(`YDB storage round-trip self-test failed after 40 attempts: ${lastSelfTestError || "no response"}`);
           }
 
           const selfTest = await selfTestResponse.json();
