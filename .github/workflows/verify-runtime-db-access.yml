@@ -313,7 +313,7 @@ jobs:
             fail(`Admin CSS is not reachable: HTTP ${adminCssResponse.status}.`);
           }
           const adminCss = await adminCssResponse.text();
-          if (!/\\[hidden\\]\\s*\\{[^}]*display:\\s*none\\s*!important/s.test(adminCss)) {
+          if (!/\[hidden\]\s*\{[^}]*display:\s*none\s*!important/s.test(adminCss)) {
             fail("Published admin CSS does not contain the !important hidden-state fix.");
           }
           console.log("PASS: published admin stylesheet enforces [hidden] display:none.");
