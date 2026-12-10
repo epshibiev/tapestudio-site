@@ -105,3 +105,11 @@
 - Runtime service account ID: `ajenkuij4rdphenga9do`.
 - Подтверждённое назначение: deployer — `functions.editor`, `ydb.editor`, `storage.editor`; `api-gateway.editor` добавлена дополнительно, но дублирует управление API Gateway, которое уже включено в `functions.editor`.
 - На runtime service account deployer назначена роль `iam.serviceAccounts.user`.
+
+## 12. Созданные облачные ресурсы (10 декабря 2026)
+- Production folder: `tapestudio-site` — `b1g8s1i4ajvij4epi06n`.
+- YDB Serverless database: `tapestudio-leads` — ID `etno1mnmqpvtepa47vhk`, region `ru-central1`, endpoint `grpcs://ydb.serverless.yandexcloud.net:2135/?database=/ru-central1/b1gpv87lutckv2a3psk7/etno1mnmqpvtepa47vhk`. Database status was verified as `RUNNING`. Storage-size limit set to 1 GiB; provisioned RCU set to 0; deletion protection enabled.
+- Object Storage bucket: `tapestudio-assets-1491085172` — resource ID `e3epmibve9a4v077jhg5`. Standard storage, max size 1 GiB; anonymous read/list/config-read all disabled. Bucket deliberately stays private until production static hosting access is configured.
+- Runtime service account: `sa-tapestudio-runtime` — `ajenkuij4rdphenga9do`. It must receive `ydb.editor` on this YDB database only. Do not assign `ydb.editor` to runtime at the folder level.
+- Assigning database-level roles requires `ydb.admin` (or an equivalent administrative role) on the database. Keep this operation manual by the cloud owner; do not broaden deployer privileges merely to automate one binding.
+- A GitHub Actions attempt to assign the runtime binding with deployer permissions was correctly denied. The workflow was removed; it did not alter existing database permissions. The database and bucket creation workflows succeeded.
