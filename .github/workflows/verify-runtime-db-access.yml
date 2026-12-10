@@ -297,8 +297,36 @@ jobs:
             fail(`Admin page preview is not reachable: HTTP ${adminPageResponse.status}.`);
           }
           const adminPageHtml = await adminPageResponse.text();
-          if (!adminPageHtml.includes("PRIVATE WORKSPACE") || !adminPageHtml.includes("admin.js")) {
-            fail("Admin page preview is missing expected content.");
+          if (!adminPageHtml.includes("PRIVATE WORKSPACE")
+            || !adminPageHtml.includes("admin.js?v=20261210-admin-view-fix")
+            || !adminPageHtml.includes("styles.css?v=20261210-admin-view-fix")) {
+            fail("Admin page preview is missing the current cache-busted admin assets.");
           }
-          console.log("PASS: private admin page preview is published.");
+
+          const adminCssResponse = await fetch("https://epshibiev.github.io/tapestudio-site/styles.css?v=20261210-admin-view-fix", {
+            signal: AbortSignal.timeout(15000)
+          });
+          if (!adminCssResponse.ok) {
+            fail(`Admin CSS is not reachable: HTTP ${adminCssResponse.status}.`);
+          }
+          const adminCss = await adminCssResponse.text();
+          if (!/\\[hidden\\]\\s*\\{[^}]*display:\\s*none\\s*!important/s.test(adminCss)) {
+            fail("Published admin CSS does not contain the !important hidden-state fix.");
+          }
+          console.log("PASS: published admin stylesheet enforces [hidden] display:none.");
+
+          const adminJsResponse = await fetch("https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-admin-view-fix", {
+            signal: AbortSignal.timeout(15000)
+          });
+          if (!adminJsResponse.ok) {
+            fail(`Admin JavaScript is not reachable: HTTP ${adminJsResponse.status}.`);
+          }
+          const adminJs = await adminJsResponse.text();
+          if (!adminJs.includes('loginView.hidden = true;')
+            || !adminJs.includes('dashboardView.hidden = false;')
+            || !adminJs.includes('loginView.setAttribute("aria-hidden", "true")')) {
+            fail("Published admin JavaScript is missing the login-to-dashboard transition.");
+          }
+          console.log("PASS: published admin JavaScript switches from login to dashboard after authentication.");
+          console.log("PASS: private admin page and both current static assets are published.");
           NODE
