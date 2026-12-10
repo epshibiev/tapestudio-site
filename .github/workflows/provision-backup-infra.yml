@@ -101,6 +101,7 @@ jobs:
           set -euo pipefail
           node --input-type=module <<'NODE'
           import fs from "node:fs";
+          import crypto from "node:crypto";
 
           const env = process.env;
           const token = env.YC_IAM_TOKEN;
@@ -200,6 +201,41 @@ jobs:
           if (versioningEnabled) console.log("PASS: backup bucket versioning is enabled.");
           else console.log("::warning::Backup bucket versioning is not enabled. Owner must enable versioning before production.");
 
+          const lifecycleXml = [
+            "<LifecycleConfiguration>",
+            "<Rule><ID>delete-lead-backups-within-30-days</ID><Status>Enabled</Status>",
+            "<Filter><Prefix>backups/leads/</Prefix></Filter>",
+            "<Expiration><Days>29</Days></Expiration>",
+            "<NoncurrentVersionExpiration><NoncurrentDays>1</NoncurrentVersionExpiration></Rule>",
+            "<Rule><ID>delete-verification-backups-within-7-days</ID><Status>Enabled</Status>",
+            "<Filter><Prefix>backups/verification/</Prefix></Filter>",
+            "<Expiration><Days>6</Days></Expiration>",
+            "<NoncurrentVersionExpiration><NoncurrentDays>1</NoncurrentVersionExpiration></Rule>",
+            "<Rule><ID>abort-incomplete-backup-uploads</ID><Status>Enabled</Status>",
+            "<Filter><Prefix></Prefix></Filter>",
+            "<AbortIncompleteMultipartUpload><DaysAfterInitiation>2</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>",
+            "</LifecycleConfiguration>"
+          ].join("");
+          const lifecycleMd5 = crypto.createHash("md5").update(lifecycleXml).digest("base64");
+          const lifecyclePut = await fetch(
+            "https://storage.yandexcloud.net/" + env.YC_BACKUP_BUCKET + "?lifecycle",
+            {
+              method: "PUT",
+              headers: {
+                Authorization: "Bearer " + token,
+                "Content-Type": "application/xml",
+                "Content-MD5": lifecycleMd5
+              },
+              body: lifecycleXml,
+              signal: AbortSignal.timeout(30000)
+            }
+          );
+          if (!lifecyclePut.ok) {
+            console.log("::warning::Could not update bucket lifecycle rules: HTTP " + lifecyclePut.status + ".");
+          } else {
+            console.log("PASS: configured lead backups for 29+1 day and synthetic backups for 6+1 day.");
+          }
+
           const lifecycle = await fetch(
             "https://storage.yandexcloud.net/" + env.YC_BACKUP_BUCKET + "?lifecycle",
             { headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(15000) }
@@ -208,8 +244,8 @@ jobs:
           if (lifecycle.ok) {
             const xml = await lifecycle.text();
             lifecycleVerified = [
-              "delete-lead-backups-after-30-days",
-              "delete-verification-backups-after-7-days",
+              "delete-lead-backups-within-30-days",
+              "delete-verification-backups-within-7-days",
               "abort-incomplete-backup-uploads"
             ].every(rule => xml.includes(rule));
           }
