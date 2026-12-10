@@ -596,9 +596,11 @@ async function runStorageRoundTripTest() {
   let sessionCreatePassed = false;
   let sessionVerifyPassed = false;
   let sessionRevokePassed = false;
+  let persistentRateLimitPassed = false;
   let recordAttempted = false;
   let sessionToken = "";
   let sessionTokenHash = "";
+  let rateLimitIpHash = "";
   let stage = "ensure-schema";
 
   try {
@@ -680,6 +682,25 @@ async function runStorageRoundTripTest() {
     sessionToken = "";
     sessionTokenHash = "";
 
+    stage = "persistent-login-rate-limit";
+    const syntheticIp = "tapestudio-self-test-" + crypto.randomUUID();
+    rateLimitIpHash = crypto.createHash("sha256").update(syntheticIp).digest("hex");
+    const rateLimitEvent = {
+      requestContext: { identity: { sourceIp: syntheticIp } }
+    };
+    for (let attempt = 1; attempt <= LOGIN_MAX_ATTEMPTS; attempt++) {
+      const allowed = await checkLoginLimit(rateLimitEvent);
+      if (!allowed) {
+        throw new Error("Persistent login rate limit blocked before the configured threshold.");
+      }
+    }
+    const blocked = await checkLoginLimit(rateLimitEvent);
+    const stillBlocked = await checkLoginLimit(rateLimitEvent);
+    if (blocked || stillBlocked) {
+      throw new Error("Persistent login rate limit did not keep blocking attempts beyond the threshold.");
+    }
+    persistentRateLimitPassed = true;
+
     return {
       ok: true,
       test_id: id,
@@ -691,7 +712,8 @@ async function runStorageRoundTripTest() {
         reread: rereadPassed,
         session_create: sessionCreatePassed,
         session_verify: sessionVerifyPassed,
-        session_revoke: sessionRevokePassed
+        session_revoke: sessionRevokePassed,
+        persistent_login_rate_limit: persistentRateLimitPassed
       },
       cleanup: "completed"
     };
@@ -699,6 +721,24 @@ async function runStorageRoundTripTest() {
     error.storageSelfTestStage = stage;
     throw error;
   } finally {
+    if (rateLimitIpHash) {
+      try {
+        await queryNative(
+          "DECLARE $ip_hash AS Utf8; DELETE FROM admin_login_attempts WHERE ip_hash = $ip_hash;",
+          { $ip_hash: TypedValues.utf8(rateLimitIpHash) }
+        );
+        const remainingAttempts = await queryNative(
+          "DECLARE $ip_hash AS Utf8; SELECT ip_hash FROM admin_login_attempts WHERE ip_hash = $ip_hash LIMIT 1;",
+          { $ip_hash: TypedValues.utf8(rateLimitIpHash) }
+        );
+        if (remainingAttempts.length) {
+          throw new Error("Synthetic login rate-limit row remained after cleanup.");
+        }
+      } catch (error) {
+        error.storageSelfTestStage = "cleanup-test-rate-limit";
+        throw error;
+      }
+    }
     if (sessionTokenHash) {
       try {
         const driver = await getDriver();
