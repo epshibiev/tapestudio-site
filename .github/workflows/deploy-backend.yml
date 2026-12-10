@@ -101,6 +101,11 @@ jobs:
           const iamToken = await getIamToken();
           const internalSelfTestToken = crypto.randomBytes(32).toString("hex");
           console.log(`::add-mask::${internalSelfTestToken}`);
+          const internalTokenFingerprint = crypto.createHash("sha256")
+            .update(internalSelfTestToken)
+            .digest("hex")
+            .slice(0, 16);
+          console.log(`Internal self-test token fingerprint: ${internalTokenFingerprint}.`);
           const headers = {
             Authorization: `Bearer ${iamToken}`,
             "Content-Type": "application/json"
