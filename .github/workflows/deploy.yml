@@ -40,7 +40,9 @@ jobs:
               assert f'name="{field}"' in html, f"Missing form field: {field}"
           assert 'href="privacy.html"' in html, "Privacy draft link missing"
           assert "localStorage" not in js, "Do not store leads in browser localStorage"
-          assert "Заявка пока не отправлена" in js, "Disabled form must not fake successful submission"
+          assert "LEADS_INTAKE_ENABLED = false" in js, "Public lead intake must remain disabled before legal approval"
+          assert "if (!LEADS_INTAKE_ENABLED)" in js, "Disabled form must not transmit personal data"
+          assert "данные не отправлены" in js, "Disabled form must clearly tell visitors that no data was sent"
           assert Path("styles.css").exists() and Path("app.js").exists()
           print("TapeStudio static checks passed.")
           PY
