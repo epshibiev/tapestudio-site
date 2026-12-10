@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - "scripts/backup-leads.cjs"
+      - "scripts/check-ydb-backup-access.cjs"
       - ".github/workflows/backup-leads.yml"
 
 permissions:
@@ -123,7 +124,6 @@ jobs:
           node scripts/check-ydb-backup-access.cjs
 
       - name: Create encrypted backup and verify private Object Storage copy
-        if: steps.key.outputs.enabled == 'true'
         if: steps.key.outputs.enabled == 'true'
         shell: bash
         run: |
