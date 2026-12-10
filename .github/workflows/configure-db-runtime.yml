@@ -12,7 +12,7 @@ permissions:
 
 env:
   YC_FOLDER_ID: b1g8s1i4ajvij4epi06n
-  YC_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
+  YC_DEPLOY_SERVICE_ACCOUNT_ID: aje3njra495oeq13rr02
   YC_RUNTIME_SERVICE_ACCOUNT_ID: ajenkuij4rdphenga9do
   YC_DATABASE_ID: etno1mnmqpvtepa47vhk
   YC_GITHUB_AUDIENCE: https://github.com/epshibiev
@@ -54,7 +54,7 @@ jobs:
           const body = new URLSearchParams({
             grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
             requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-            audience: process.env.YC_SERVICE_ACCOUNT_ID,
+            audience: process.env.YC_DEPLOY_SERVICE_ACCOUNT_ID,
             subject_token: subjectToken,
             subject_token_type: "urn:ietf:params:oauth:token-type:id_token"
           });
