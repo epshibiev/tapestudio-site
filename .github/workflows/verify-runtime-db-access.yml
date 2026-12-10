@@ -42,7 +42,7 @@ jobs:
             console.error(message);
             process.exit(1);
           };
-          const base = "https://epshibiev.github.io/tapestudio-site";
+          const base = "https://tapestudio-site-web-1491085172.website.yandexcloud.net";
           const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
           const getText = async (url, label, predicate) => {
             let last = "previous deployment is still being served";
@@ -333,7 +333,7 @@ jobs:
 
           console.log("PASS: runtime service account may invoke tapestudio-api.");
           const healthResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/health`, {
-            headers: { Origin: "https://epshibiev.github.io" },
+            headers: { Origin: "https://tapestudio-site-web-1491085172.website.yandexcloud.net" },
             signal: AbortSignal.timeout(15000)
           });
           const health = await healthResponse.json().catch(() => ({}));
@@ -345,7 +345,7 @@ jobs:
           const adminLoginResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/admin/login`, {
             method: "POST",
             headers: {
-              Origin: "https://epshibiev.github.io",
+              Origin: "https://tapestudio-site-web-1491085172.website.yandexcloud.net",
               "Content-Type": "application/json"
             },
             body: JSON.stringify({ password: "verification-only-not-a-real-password" }),
@@ -358,7 +358,7 @@ jobs:
           console.log("PASS: administrator password hash is active and a deliberately incorrect password is rejected.");
 
           const adminListResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/admin/leads`, {
-            headers: { Origin: "https://epshibiev.github.io" },
+            headers: { Origin: "https://tapestudio-site-web-1491085172.website.yandexcloud.net" },
             signal: AbortSignal.timeout(15000)
           });
           const adminList = await adminListResponse.json().catch(() => ({}));
@@ -369,7 +369,7 @@ jobs:
 
           const deleteResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/admin/leads/00000000-0000-4000-8000-000000000000`, {
             method: "DELETE",
-            headers: { Origin: "https://epshibiev.github.io" },
+            headers: { Origin: "https://tapestudio-site-web-1491085172.website.yandexcloud.net" },
             signal: AbortSignal.timeout(15000)
           });
           const deletePayload = await deleteResponse.json().catch(() => ({}));
@@ -381,7 +381,7 @@ jobs:
           const deletePreflight = await fetch(`${process.env.YC_API_GATEWAY_URL}/admin/leads/00000000-0000-4000-8000-000000000000`, {
             method: "OPTIONS",
             headers: {
-              Origin: "https://epshibiev.github.io",
+              Origin: "https://tapestudio-site-web-1491085172.website.yandexcloud.net",
               "Access-Control-Request-Method": "DELETE",
               "Access-Control-Request-Headers": "authorization"
             },
@@ -397,7 +397,7 @@ jobs:
           const leadResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/leads`, {
             method: "POST",
             headers: {
-              Origin: "https://epshibiev.github.io",
+              Origin: "https://tapestudio-site-web-1491085172.website.yandexcloud.net",
               "Content-Type": "application/json"
             },
             body: JSON.stringify({
@@ -440,21 +440,21 @@ jobs:
           }
 
           await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/admin.html",
+            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/admin.html",
             "admin.html",
             body => body.includes("PRIVATE WORKSPACE")
               && body.includes("admin.js?v=20261210-crm-delete-v2")
               && body.includes("styles.css?v=20261210-crm-delete-v1")
           );
           const adminCss = await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/styles.css?v=20261210-crm-delete-v1",
+            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/styles.css?v=20261210-crm-delete-v1",
             "admin CSS",
             body => body.includes("[hidden]") && body.includes("display: none !important") && body.includes(".admin-delete-button")
           );
           console.log("PASS: published admin stylesheet enforces [hidden] display:none.");
 
           const adminJs = await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/admin.js?v=20261210-crm-delete-v2",
+            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/admin.js?v=20261210-crm-delete-v2",
             "admin JavaScript",
             body => body.includes("loginView.hidden = true;")
               && body.includes("dashboardView.hidden = false;")
@@ -466,14 +466,14 @@ jobs:
           console.log("PASS: published admin JavaScript switches from login to dashboard after authentication.");
 
           await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/",
+            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/",
             "public site",
             body => body.includes("app.js?v=20261210-api-prep-v2")
               && body.includes("styles.css?v=20261210-crm-delete-v1")
               && body.includes('name="website"')
           );
           await getPublishedText(
-            "https://epshibiev.github.io/tapestudio-site/app.js?v=20261210-api-prep-v2",
+            "https://tapestudio-site-web-1491085172.website.yandexcloud.net/app.js?v=20261210-api-prep-v2",
             "public JavaScript",
             body => body.includes("LEADS_INTAKE_ENABLED = false")
               && body.includes('fetch(API_BASE + "/leads",')
