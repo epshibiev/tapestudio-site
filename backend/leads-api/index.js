@@ -13,6 +13,7 @@ const {
 const TABLE_NAME = "leads";
 const SESSIONS_TABLE = "admin_sessions";
 const LOGIN_ATTEMPTS_TABLE = "admin_login_attempt_events_v2";
+const PUBLIC_LEAD_ATTEMPTS_TABLE = "public_lead_submission_events";
 const CONSENT_VERSION = "privacy-draft-0.1";
 const MAX_BODY_BYTES = 8 * 1024;
 const ALLOWED_CHANNELS = new Set(["WhatsApp", "Telegram", "Телефон", "Email"]);
@@ -20,6 +21,8 @@ const ALLOWED_STATUSES = new Set(["new", "in_progress", "waiting", "done", "arch
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 10;
+const PUBLIC_LEAD_WINDOW_MS = 60 * 60 * 1000;
+const PUBLIC_LEAD_MAX_ATTEMPTS = 5;
 
 let driverPromise;
 let schemaPromise;
@@ -151,6 +154,21 @@ async function ensureSchema() {
         try {
           await session.createTable(
             LOGIN_ATTEMPTS_TABLE,
+            new LeadsTableDescription()
+              .withTextColumns(["id", "ip_hash"])
+              .withTimestampColumn("attempted_at")
+              .withPrimaryKey("id")
+              .withTtl("attempted_at", 86400)
+          );
+        } catch (error) {
+          const message = String(error && error.message || error);
+          if (!/already exists|scheme[_ ]error/i.test(message)) {
+            throw error;
+          }
+        }
+        try {
+          await session.createTable(
+            PUBLIC_LEAD_ATTEMPTS_TABLE,
             new LeadsTableDescription()
               .withTextColumns(["id", "ip_hash"])
               .withTimestampColumn("attempted_at")
@@ -479,6 +497,55 @@ async function checkLoginLimit(event) {
   // Re-read after the insert. A 24-hour table TTL automatically removes stale
   // events; the query-level filter enforces the 10-minute sliding window.
   return (await countAttempts()) <= LOGIN_MAX_ATTEMPTS;
+}
+
+async function checkPublicLeadLimit(event) {
+  const sourceIp = String(
+    event && event.requestContext && (
+      event.requestContext.identity?.sourceIp
+      || event.requestContext.http?.sourceIp
+    ) || ""
+  ).trim();
+  if (!sourceIp) {
+    throw new Error("Public request source IP is missing; refusing to bypass submission throttling.");
+  }
+
+  const ipHash = crypto.createHash("sha256").update(sourceIp).digest("hex");
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - PUBLIC_LEAD_WINDOW_MS);
+  await ensureSchema();
+
+  await queryNative(
+    "DECLARE $ip_hash AS Utf8; DECLARE $cutoff AS Timestamp; DELETE FROM public_lead_submission_events WHERE ip_hash = $ip_hash AND attempted_at < $cutoff;",
+    { $ip_hash: TypedValues.utf8(ipHash), $cutoff: TypedValues.timestamp(cutoff) }
+  );
+
+  const countAttempts = async () => {
+    const rows = await queryNative(
+      "DECLARE $ip_hash AS Utf8; DECLARE $cutoff AS Timestamp; SELECT COUNT(*) AS total FROM public_lead_submission_events WHERE ip_hash = $ip_hash AND attempted_at >= $cutoff;",
+      { $ip_hash: TypedValues.utf8(ipHash), $cutoff: TypedValues.timestamp(cutoff) }
+    );
+    return Number(rows[0]?.total || 0);
+  };
+
+  if (await countAttempts() >= PUBLIC_LEAD_MAX_ATTEMPTS) return false;
+
+  await queryNative(
+    [
+      "DECLARE $id AS Utf8;",
+      "DECLARE $ip_hash AS Utf8;",
+      "DECLARE $attempted_at AS Timestamp;",
+      "INSERT INTO public_lead_submission_events (id, ip_hash, attempted_at)",
+      "VALUES ($id, $ip_hash, $attempted_at);"
+    ].join("\n"),
+    {
+      $id: TypedValues.utf8(crypto.randomUUID()),
+      $ip_hash: TypedValues.utf8(ipHash),
+      $attempted_at: TypedValues.timestamp(now)
+    }
+  );
+
+  return (await countAttempts()) <= PUBLIC_LEAD_MAX_ATTEMPTS;
 }
 
 function makeLeadCursor(lead) {
@@ -1018,6 +1085,12 @@ exports.handler = async function handler(event) {
       }, origin);
     }
     try {
+      if (!(await checkPublicLeadLimit(event))) {
+        return jsonResponse(429, {
+          ok: false,
+          error: "Слишком много попыток отправки. Попробуйте позже."
+        }, origin);
+      }
       const input = readBody(event);
       const validation = validateLead(input);
 
