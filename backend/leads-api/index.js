@@ -526,7 +526,12 @@ async function runStorageRoundTripTest() {
   let listPassed = false;
   let updatePassed = false;
   let rereadPassed = false;
+  let sessionCreatePassed = false;
+  let sessionVerifyPassed = false;
+  let sessionRevokePassed = false;
   let recordAttempted = false;
+  let sessionToken = "";
+  let sessionTokenHash = "";
   let stage = "ensure-schema";
 
   try {
@@ -569,6 +574,45 @@ async function runStorageRoundTripTest() {
     }
     rereadPassed = true;
 
+    stage = "create-admin-session";
+    const passwordSettings = adminPasswordSettings();
+    if (!passwordSettings) {
+      throw new Error("Admin password hash is not configured for the session self-test.");
+    }
+    const createdSession = await createAdminSession(passwordSettings);
+    sessionToken = createdSession.token;
+    const tokenId = sessionToken.split(".")[0];
+    sessionTokenHash = hashSessionId(tokenId);
+    sessionCreatePassed = true;
+
+    stage = "verify-admin-session";
+    const authenticated = await authenticateAdmin({
+      Authorization: `Bearer ${sessionToken}`
+    });
+    if (!authenticated.session || authenticated.session.tokenHash !== sessionTokenHash) {
+      throw new Error("New admin session did not authenticate against YDB.");
+    }
+    sessionVerifyPassed = true;
+
+    stage = "revoke-admin-session";
+    const driver = await getDriver();
+    const revokeQuery = [
+      "DECLARE $token_hash AS Utf8;",
+      "DELETE FROM admin_sessions WHERE token_hash = $token_hash;"
+    ].join("\\n");
+    await driver.tableClient.withSession(session => session.executeQuery(revokeQuery, {
+      $token_hash: TypedValues.utf8(sessionTokenHash)
+    }));
+    const revokedSession = await authenticateAdmin({
+      Authorization: `Bearer ${sessionToken}`
+    });
+    if (revokedSession.session) {
+      throw new Error("Revoked admin session was still accepted.");
+    }
+    sessionRevokePassed = true;
+    sessionToken = "";
+    sessionTokenHash = "";
+
     return {
       ok: true,
       test_id: id,
@@ -577,7 +621,10 @@ async function runStorageRoundTripTest() {
         read: readPassed,
         admin_list: listPassed,
         update: updatePassed,
-        reread: rereadPassed
+        reread: rereadPassed,
+        session_create: sessionCreatePassed,
+        session_verify: sessionVerifyPassed,
+        session_revoke: sessionRevokePassed
       },
       cleanup: "completed"
     };
@@ -585,6 +632,21 @@ async function runStorageRoundTripTest() {
     error.storageSelfTestStage = stage;
     throw error;
   } finally {
+    if (sessionTokenHash) {
+      try {
+        const driver = await getDriver();
+        const cleanupSessionQuery = [
+          "DECLARE $token_hash AS Utf8;",
+          "DELETE FROM admin_sessions WHERE token_hash = $token_hash;"
+        ].join("\\n");
+        await driver.tableClient.withSession(session => session.executeQuery(cleanupSessionQuery, {
+          $token_hash: TypedValues.utf8(sessionTokenHash)
+        }));
+      } catch (error) {
+        error.storageSelfTestStage = "cleanup-test-session";
+        throw error;
+      }
+    }
     if (recordAttempted) {
       try {
         stage = "cleanup-test-lead";
