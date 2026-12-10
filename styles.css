@@ -116,3 +116,9 @@
   .admin-save-button{grid-column:auto}
   .admin-footer-note{text-align:left}
 }
+
+
+/* Respect the HTML hidden attribute even when component styles set display. */
+[hidden] {
+  display: none !important;
+}
