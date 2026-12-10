@@ -41,36 +41,16 @@ jobs:
       - name: Validate backup script JavaScript syntax
         run: node --check scripts/backup-leads.cjs
 
-      - name: Check whether backup encryption key is configured
-        id: key
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${TAPESTUDIO_BACKUP_ENCRYPTION_KEY:-}" ]]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Encrypted backup is not running yet. Add TAPESTUDIO_BACKUP_ENCRYPTION_KEY (64 hex characters) to repository Actions secrets to enable it."
-          else
-            if [[ ! "$TAPESTUDIO_BACKUP_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
-              echo "::error::TAPESTUDIO_BACKUP_ENCRYPTION_KEY must be exactly 64 hexadecimal characters."
-              exit 1
-            fi
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "::add-mask::$TAPESTUDIO_BACKUP_ENCRYPTION_KEY"
-            echo "PASS: a correctly formatted backup encryption key is configured."
-          fi
-
-      - name: Install YDB SDK and validate backup script
-        if: steps.key.outputs.enabled == 'true'
+      - name: Install YDB SDK and validate backup tooling
         shell: bash
         run: |
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/tapestudio-backup" --no-save --no-package-lock --no-audit --no-fund ydb-sdk@5.11.1
-          export NODE_PATH="$RUNNER_TEMP/tapestudio-backup/node_modules"
+          node --check scripts/check-ydb-backup-access.cjs
           node --check scripts/backup-leads.cjs
-          echo "PASS: encrypted backup script passed Node.js syntax validation."
+          echo "PASS: YDB access probe and encrypted backup script passed Node.js syntax validation."
 
       - name: Exchange GitHub OIDC token for temporary Yandex IAM credentials
-        if: steps.key.outputs.enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -117,7 +97,33 @@ jobs:
           console.log("PASS: ephemeral Yandex IAM token obtained; no static access keys were created.");
           NODE
 
+      - name: Check whether backup encryption key is configured
+        id: key
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${TAPESTUDIO_BACKUP_ENCRYPTION_KEY:-}" ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Encrypted backup is not running yet. Add TAPESTUDIO_BACKUP_ENCRYPTION_KEY (64 hex characters) to repository Actions secrets to enable it."
+          else
+            if [[ ! "$TAPESTUDIO_BACKUP_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
+              echo "::error::TAPESTUDIO_BACKUP_ENCRYPTION_KEY must be exactly 64 hexadecimal characters."
+              exit 1
+            fi
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "::add-mask::$TAPESTUDIO_BACKUP_ENCRYPTION_KEY"
+            echo "PASS: a correctly formatted backup encryption key is configured."
+          fi
+
+      - name: Confirm read-only YDB access through SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/tapestudio-backup/node_modules"
+          node scripts/check-ydb-backup-access.cjs
+
       - name: Create encrypted backup and verify private Object Storage copy
+        if: steps.key.outputs.enabled == 'true'
         if: steps.key.outputs.enabled == 'true'
         shell: bash
         run: |
