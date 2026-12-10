@@ -163,4 +163,52 @@ jobs:
             fail(`API Gateway health check failed: HTTP ${healthResponse.status}; ${JSON.stringify(health)}`);
           }
           console.log("PASS: HTTPS API Gateway /health reports YDB connected.");
+
+          const adminLoginResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/admin/login`, {
+            method: "POST",
+            headers: {
+              Origin: "https://epshibiev.github.io",
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ password: "verification-only-not-a-real-password" }),
+            signal: AbortSignal.timeout(15000)
+          });
+          const adminLogin = await adminLoginResponse.json().catch(() => ({}));
+          if (adminLoginResponse.status !== 503 || adminLogin.ok !== false) {
+            fail(`Admin login should remain disabled until a password hash is configured; got HTTP ${adminLoginResponse.status}.`);
+          }
+          console.log("PASS: admin login is locked until the owner configures the password hash.");
+
+          const leadResponse = await fetch(`${process.env.YC_API_GATEWAY_URL}/leads`, {
+            method: "POST",
+            headers: {
+              Origin: "https://epshibiev.github.io",
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              name: "Automated safety check",
+              service: "QR-меню",
+              channel: "Telegram",
+              contact: "@not-a-real-user",
+              consent: true
+            }),
+            signal: AbortSignal.timeout(15000)
+          });
+          const leadPayload = await leadResponse.json().catch(() => ({}));
+          if (leadResponse.status !== 503 || leadPayload.ok !== false) {
+            fail(`Public lead intake should remain disabled before launch; got HTTP ${leadResponse.status}.`);
+          }
+          console.log("PASS: public lead intake is disabled; the safety probe was not stored.");
+
+          const adminPageResponse = await fetch("https://epshibiev.github.io/tapestudio-site/admin.html", {
+            signal: AbortSignal.timeout(15000)
+          });
+          if (!adminPageResponse.ok) {
+            fail(`Admin page preview is not reachable: HTTP ${adminPageResponse.status}.`);
+          }
+          const adminPageHtml = await adminPageResponse.text();
+          if (!adminPageHtml.includes("PRIVATE WORKSPACE") || !adminPageHtml.includes("admin.js")) {
+            fail("Admin page preview is missing expected content.");
+          }
+          console.log("PASS: private admin page preview is published.");
           NODE
